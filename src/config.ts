@@ -11,7 +11,7 @@ export const CLI = join(SRC, "cli.ts")
 export const STATE_DIR = join(process.env.XDG_STATE_HOME ?? join(HOME, ".local/state"), "rexdeck")
 export const CONFIG_PATH = process.env.REXDECK_CONFIG ?? join(process.env.XDG_CONFIG_HOME ?? join(HOME, ".config"), "rexdeck/config.json")
 
-/** A hub is an all-day chief session (e.g. a "hub" skill). Everything about it is data. */
+/** A hub is an all-day chief session (one Claude session that runs your day). Everything about it is data. */
 export type HubConfig = {
   label: string
   /** Matches the hub's Claude session: a regex tested against its session name. */

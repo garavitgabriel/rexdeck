@@ -3,7 +3,7 @@
 //   rexdeck [agents]        one card per agent pane, with status and context gauge
 //   rexdeck builders        chief's triage board for parallel builder worktrees
 //   rexdeck context [pid]   live context/token view of one Claude session
-//   rexdeck hub [name]      cockpit for your all-day hub: waiting, delegated, controls
+//   rexdeck hub [name]      cockpit for your all-day hub session: needs you, in progress, done today
 //   rexdeck keys            install ctrl+b key bindings into Rex
 //   rexdeck doctor          check node, rex, gh, config
 const [cmd = "agents", ...rest] = process.argv.slice(2)

@@ -246,7 +246,7 @@ function view(frame: Frame) {
     text(frame, cx, y, truncate(r.title, Math.max(4, W - cx - age.length - 27)), s(r.color ?? C.text, bg, { bold: true }))
     text(frame, W - age.length - 3, y, age, s(C.faint, bg))
     if (r.ctx >= 0) {
-      // ctx gauge: 10 cells, amber from 60%, red from 75% (common relay points)
+      // ctx gauge: 10 cells, amber from 60%, red from 75% (common relay lines)
       const col = r.stale ? 0x4a515b : r.ctx >= 75 ? 0xff6166 : r.ctx >= 60 ? 0xffb224 : 0x0ac7b4
       const filled = Math.max(1, Math.round(r.ctx / 10))
       const gx = W - age.length - 3 - 20

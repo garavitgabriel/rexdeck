@@ -260,7 +260,7 @@ function view(frame: Frame) {
   if (flash.text) text(frame, Math.max(1, W - flash.text.length - 2), foot.y, flash.text, s(flash.bad ? C.amber : C.teal, C.bg, { bold: true }))
 }
 
-const LINE = Number(process.env.REXDECK_CTX_LINE ?? 60) // % where you should relay/compact (a common relay point)
+const LINE = Number(process.env.REXDECK_CTX_LINE ?? 60) // % where you should relay or compact
 function verdict(ctx: number, pct: number) {
   const P = pct * 100
   // Growth per message of yours, over your last 5 messages (since the last compaction).
