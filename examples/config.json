@@ -57,6 +57,12 @@
           "label": "pause",
           "send": "/hub pause"
         }
+      },
+      "itemCommands": {
+        "d": "{id} is done, close it",
+        "w": "what's the status of {id}?",
+        "k": "snooze {id} until tomorrow",
+        "t": "report the result of agent {text} ({id})"
       }
     },
     "ledger-hub": {

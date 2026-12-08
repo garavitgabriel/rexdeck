@@ -30,8 +30,11 @@ export type HubConfig = {
   relayAt?: [number, number]
   /** Section headings for the markdown-ledger reader (matched loosely, case-insensitive). */
   sections?: { waiting?: string[]; running?: string[]; elsewhere?: string[]; done?: string[] }
-  /** Cockpit keys → text typed into the hub's pane. */
+  /** Hub menu (the cockpit's `m` key): key → text typed into the hub's pane. */
   commands?: Record<string, { label: string; send: string }>
+  /** Item actions on the selected card, typed into the hub's pane: d done, w status, k snooze, t report an agent.
+   *  `{id}` and `{text}` are filled from the item. Missing keys fall back to built-in wording. */
+  itemCommands?: Partial<Record<"d" | "w" | "k" | "t", string>>
 }
 
 export type Config = {
