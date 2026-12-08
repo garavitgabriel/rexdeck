@@ -173,8 +173,8 @@ async function findPane(pid: number) {
   for (const s of sessions) {
     const { blocks } = JSON.parse((await sh("rex", ["block", "ls", "-s", s.session_id, "--json"])) || '{"blocks":[]}')
     for (const b of blocks ?? []) {
-      const st = await sh("rex", ["block", "call", "-b", b.block_id, "program_status"])
-      if (st.includes(`"pid":${pid}`)) return { block: b.block_id as string, session: s.session_id as string }
+      const st = await sh("rex", ["block", "call", "-s", s.session_id, "-b", b.block_id, "program_status"])
+      if (new RegExp(`"pid":${pid}[,}]`).test(st)) return { block: b.block_id as string, session: s.session_id as string }
     }
   }
   return undefined
@@ -191,7 +191,7 @@ async function scan() {
   state.hub = hub
   state.ctx = hub ? ctxOf(hub.sessionId) : { pct: -1, stale: true }
   if (state.pane) {
-    try { state.rexState = JSON.parse(await sh("rex", ["block", "call", "-b", state.pane, "program_status"])).records?.[0]?.state ?? "" } catch { state.rexState = "" }
+    try { state.rexState = JSON.parse(await sh("rex", ["block", "call", "-s", state.paneSession, "-b", state.pane, "program_status"])).records?.[0]?.state ?? "" } catch { state.rexState = "" }
   }
 
   // Hub state + waiting items.
@@ -278,9 +278,9 @@ async function send(key: string) {
     return say(`press ${key} again to send "${c.send}"${state.rexState === "working" ? " (hub is busy — it will queue)" : ""}`, true)
   }
   state.armed = ""
-  await sh("rex", ["send", "-b", state.pane, c.send])
+  await sh("rex", ["send", "-s", state.paneSession, "-b", state.pane, c.send])
   await new Promise((r) => setTimeout(r, 300))
-  await sh("rex", ["send-key", "-b", state.pane, "Enter"])
+  await sh("rex", ["send-key", "-s", state.paneSession, "-b", state.pane, "Enter"])
   say(`sent "${c.send}" to the hub`)
 }
 

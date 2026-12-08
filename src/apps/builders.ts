@@ -338,6 +338,15 @@ function view(frame: Frame) {
   text(frame, Math.max(x + 1, W - right.length - 1), head.y, right, s(C.faint))
   text(frame, 0, rule.y, "─".repeat(W), s(C.rule))
 
+  if (reader) {
+    paint(frame, main, s(C.text, C.panel))
+    text(frame, main.x + 2, main.y, reader.title, s(C.accent, C.panel, { bold: true }))
+    reader.lines.slice(reader.offset, reader.offset + main.rows - 2).forEach((l, i) =>
+      text(frame, main.x + 2, main.y + 2 + i, truncate(l, main.columns - 4), s(/^#/.test(l) ? C.accent : /^---$|^\w+:/.test(l) ? C.faint : C.text, C.panel, { bold: /^#/.test(l) })))
+    text(frame, 1, foot.y, `↑↓ / space scroll  esc back   ${reader.offset + 1}/${reader.lines.length}`, s(C.faint))
+    return
+  }
+
   // List.
   const all = items()
   if (state.cursor >= all.length) state.cursor = Math.max(0, all.length - 1)
@@ -430,7 +439,7 @@ function view(frame: Frame) {
     }
   }
 
-  const help = "↑↓ select  ⏎ jump  l launch  p packet  a all  o PR  e return  x handled  r rescan  q quit"
+  const help = "↑↓ select  ⏎ jump to builder  l launch  p read packet  e read return  a all  o PR  x handled  r rescan  q quit"
   text(frame, 1, foot.y, help, s(C.faint))
   if (state.flash) text(frame, Math.max(help.length + 3, W - state.flash.length - 1), foot.y, truncate(state.flash, W - help.length - 4), s(C.accent, C.bg, { bold: true }))
 }
@@ -440,8 +449,8 @@ async function act(kind: "jump" | "pr" | "ret") {
   if (!it) return
   if (kind === "ret") {
     const f = it.kind === "ret" ? it.ret.file : it.card.ret?.file
-    if (!f) return flash("no return file")
-    await sh("rex", ["open", f]); return flash(`opened ${basename(f)}`)
+    if (!f) return flash("no return yet — the builder writes one when it finishes")
+    return openReader(f)
   }
   if (it.kind !== "card") return flash("returns have no session or PR here")
   const c = it.card
@@ -449,23 +458,35 @@ async function act(kind: "jump" | "pr" | "ret") {
     if (!c.pr) return flash("no PR for this branch")
     await sh("rex", ["open", c.pr.url]); return flash(`opened PR #${c.pr.number}`)
   }
-  // jump: find the Rex pane whose Claude process is this worktree's session, else open one there.
-  if (c.session) {
-    const sessions = JSON.parse((await sh("rex", ["ls", "--json"])) || '{"sessions":[]}').sessions as { session_id: string }[]
-    for (const s of sessions) {
-      const blocks = JSON.parse((await sh("rex", ["block", "ls", "-s", s.session_id, "--json"])) || '{"blocks":[]}').blocks as { block_id: string; window_id: string }[]
-      for (const b of blocks) {
-        const t = await sh("rex", ["block", "call", "-b", b.block_id, "title"])
-        if (t.includes(`"pid":${c.session.pid}`)) {
-          await sh("rex", ["focus", "-s", s.session_id, b.block_id])
-          return flash(`→ ${c.branch}`)
-        }
-      }
+  // jump: find the pane whose program is this worktree's Claude process, then make every Rex app show it.
+  if (!c.session) return flash("no live session in this worktree")
+  const sessions = JSON.parse((await sh("rex", ["ls", "--json"])) || '{"sessions":[]}').sessions as { session_id: string }[]
+  for (const s of sessions) {
+    const blocks = JSON.parse((await sh("rex", ["block", "ls", "-s", s.session_id, "--json"])) || '{"blocks":[]}').blocks as { block_id: string; window_id: string }[]
+    for (const b of blocks ?? []) {
+      const st = await sh("rex", ["block", "call", "-s", s.session_id, "-b", b.block_id, "program_status"])
+      if (!new RegExp(`"pid":${c.session.pid}[,}]`).test(st)) continue
+      const { clients } = JSON.parse((await sh("rex", ["client", "ls", "--json"])) || '{"clients":[]}') as { clients: { client_id: string; info?: { kind?: string } }[] }
+      await Promise.all(clients.filter((x) => x.info?.kind === "app").map((x) => sh("rex", ["-C", x.client_id, "do", "session.select", `session_id=${s.session_id}`, `window_id=${b.window_id}`])))
+      await sh("rex", ["focus", "-s", s.session_id, b.block_id])
+      return flash(`→ ${c.packet?.id ?? c.branch}`)
     }
   }
-  flash(c.session ? "session's pane not found in Rex" : "no live session in this worktree")
+  flash("builder's pane not found in Rex")
 }
 function flash(m: string) { state.flash = m; app.redraw() }
+
+// In-board reader for packet and return files (esc closes).
+let reader: null | { title: string; lines: string[]; offset: number } = null
+function openReader(file: string) {
+  const w = 110, lines: string[] = []
+  for (const l of readFileSync(file, "utf8").split("\n")) {
+    if (l.length <= w) { lines.push(l); continue }
+    for (let i = 0; i < l.length; i += w) lines.push(l.slice(i, i + w))
+  }
+  reader = { title: basename(file), lines, offset: 0 }
+  app.redraw()
+}
 
 let armed = 0
 async function launch() {
@@ -485,6 +506,15 @@ const app = runApp({
   view,
   mouse: true,
   keys: (key) => {
+    if (reader) {
+      const r = reader
+      if (matchesShortcut(key, "escape") || key.text === "q" || key.text === "p" || key.text === "e") reader = null
+      else if (matchesShortcut(key, "down") || key.text === "j" || (key.name === "mouse" && key.mouse?.action === "scroll-down")) r.offset = Math.min(Math.max(0, r.lines.length - 5), r.offset + (key.name === "mouse" ? 3 : 1))
+      else if (matchesShortcut(key, "up") || key.text === "k" || (key.name === "mouse" && key.mouse?.action === "scroll-up")) r.offset = Math.max(0, r.offset - (key.name === "mouse" ? 3 : 1))
+      else if (key.text === " ") r.offset = Math.min(Math.max(0, r.lines.length - 5), r.offset + 20)
+      else return false
+      return true
+    }
     const n = items().length
     if (key.name === "mouse" && key.mouse) {
       const m = key.mouse
@@ -501,7 +531,7 @@ const app = runApp({
     else if (matchesShortcut(key, "down") || key.text === "j") state.cursor = Math.min(n - 1, state.cursor + 1)
     else if (matchesShortcut(key, "enter")) void act("jump")
     else if (key.text === "o") void act("pr")
-    else if (key.text === "p") { const c = items()[state.cursor]; if (c?.kind === "card" && c.card.packet) { void sh("rex", ["open", c.card.packet.file]); flash(`opened ${basename(c.card.packet.file)}`) } else flash("not a packet") }
+    else if (key.text === "p") { const c = items()[state.cursor]; if (c?.kind === "card" && c.card.packet) openReader(c.card.packet.file); else flash("not a packet") }
     else if (key.text === "l") void launch()
     else if (key.text === "e") void act("ret")
     else if (key.text === "x") {
