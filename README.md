@@ -20,7 +20,7 @@ git clone <this repo's URL> rexdeck
 cd rexdeck
 npm install
 npm link            # puts `rexdeck` on your PATH
-rexdeck keys        # adds ctrl+b bindings to Rex's init.lua (a backup is written first)
+rexdeck keys        # adds ctrl+b a/b/c/m to Rex's init.lua (a backup is written first)
 rexdeck doctor      # checks node, rex, gh and your config
 ```
 
@@ -38,6 +38,19 @@ rexdeck doctor      # checks node, rex, gh and your config
 ![The context view of one session](docs/context.png)
 
 ![The hub cockpit: needs you, in progress, done today](docs/hub.png)
+
+### Where views open
+
+Each view opens next to the pane you pressed the key in. Inside any view, press `v` to move it: right → below → left → above → new tab → right. The place you leave it in is remembered per view (`~/.local/state/rexdeck/places.json`), so it opens there next time. Every view shows its keys in the footer, and `?` lists them all. `q` closes a view (`Q` in the cockpit).
+
+## A builder run, start to finish
+
+1. **The chief writes packets**: one file per builder in `packets/<run>/`, each with a branch, a worktree and a `launch:` line that starts Claude in the worktree with the task (see [Packets](#packets)).
+2. **Launch**: paste each launch line into a new tab, or select the card on `ctrl+b b` and press `l` twice. If a launch stalls after the worktree is made, the card turns red and `l` restarts the builder inside its worktree.
+3. **Watch**: cards go NOT LAUNCHED → WORKING → NEEDS YOU (a permission prompt, or a return with questions). The YOUR MOVE line says what to do; ⏎ jumps to the builder, `c` to the chief.
+4. **Review**: the builder writes a return file (and can message the chief directly). `e` reads it; `x` marks it handled.
+5. **Merge**: the chief merges. The card turns MERGED.
+6. **Close**: `rexdeck close-run <run>` (or `--chief "<name>"`) removes each worktree and branch that is merged, clean and has no session running, marks its packet `status: closed`, and keeps and explains everything else. `--dry-run` shows what it would do. The finished run then leaves the board.
 
 ## Config
 
