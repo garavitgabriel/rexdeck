@@ -41,9 +41,9 @@ type Ret = { file: string; title: string; branch: string; packet: string; repo: 
 type PR = { number: number; state: string; isDraft: boolean; reviewDecision: string; baseRefName: string; url: string; title: string; checks: "pass" | "fail" | "pending" | "none"; updatedAt: string }
 type Card = {
   bucket: "needs" | "ready" | "working" | "silent" | "cleanup" | "quiet" | "notlaunched" | "merged"
-  packet?: Packet; chief?: { status: string; pid: number }
+  packet?: Packet; chief?: { status: string; pid: number; sessionId: string; since?: number }
   repo: string; path: string; branch: string; ahead: number; dirty: number; lastCommit: number
-  session?: { pid: number; status: string; waitingFor?: string }; pr?: PR; ret?: Ret; reasons: string[]
+  session?: { pid: number; status: string; waitingFor?: string; since?: number }; pr?: PR; ret?: Ret; reasons: string[]
 }
 
 const ok = (cmd: string, args: string[], cwd?: string) => new Promise<boolean>((res) => execFile(cmd, args, { cwd, timeout: 15000 }, (e) => res(!e)))
@@ -121,6 +121,23 @@ async function loadPackets(): Promise<Packet[]> {
   return out.sort((a, b) => a.run.localeCompare(b.run) || a.id.localeCompare(b.id))
 }
 
+const SESSION_COLORS: Record<string, number> = { red: 0xff6b6b, blue: 0x5fa8ff, green: 0x5fd38d, yellow: 0xf5d061, purple: 0xb48cff, orange: 0xff9f43, pink: 0xff7eb6, cyan: 0x4dd8e6 }
+const colorCache = new Map<string, number | undefined>()
+function sessionColor(sessionId: string): number | undefined {
+  if (colorCache.has(sessionId)) return colorCache.get(sessionId)
+  let color: number | undefined
+  const root = join(HOME, ".claude/projects")
+  for (const d of existsSync(root) ? readdirSync(root) : []) {
+    const f = join(root, d, `${sessionId}.jsonl`)
+    if (!existsSync(f)) continue
+    color = SESSION_COLORS[[...readFileSync(f, "utf8").matchAll(/"agentColor":"(\w+)"/g)].at(-1)?.[1] ?? ""]
+    break
+  }
+  colorCache.set(sessionId, color)
+  setTimeout(() => colorCache.delete(sessionId), 60_000)
+  return color
+}
+
 function sessionByName(name: string) {
   if (!name) return undefined
   const dir = join(HOME, ".claude/sessions")
@@ -129,7 +146,7 @@ function sessionByName(name: string) {
       const d = JSON.parse(readFileSync(join(dir, f), "utf8"))
       if ((d.name ?? "").toLowerCase() !== name.toLowerCase()) continue
       try { process.kill(d.pid, 0) } catch { continue }
-      return { status: d.status ?? "idle", pid: d.pid as number }
+      return { status: d.status ?? "idle", pid: d.pid as number, sessionId: d.sessionId as string, since: d.statusUpdatedAt ?? d.updatedAt }
     } catch {}
   }
   return undefined
@@ -169,7 +186,7 @@ function liveSessions(): Map<string, { pid: number; status: string; waitingFor?:
       try { process.kill(d.pid, 0) } catch { continue } // dead process
       let cwd = d.cwd
       try { cwd = realpathSync(cwd) } catch {}
-      m.set(cwd, { pid: d.pid, status: d.status ?? "idle", waitingFor: d.waitingFor })
+      m.set(cwd, { pid: d.pid, status: d.status ?? "idle", waitingFor: d.waitingFor, since: d.statusUpdatedAt ?? d.updatedAt })
     } catch {}
   }
   return m
@@ -266,6 +283,10 @@ function triage(c: Card) {
   else if (!c.ahead && !c.dirty && !c.session) { c.bucket = "cleanup"; r.push("nothing ahead · remove worktree") }
   else if (!c.session && !c.ret && quietH > SILENT_H) { c.bucket = "silent"; r.push(`no session, no return · ${ago(c.lastCommit)}`) }
   if (c.bucket === "working" && r.length === 0) r.push(c.session!.status)
+  if (c.packet && c.bucket === "quiet") {
+    if (c.session) r.push(`started · ${c.session.status}${c.session.since ? " for " + ago(c.session.since).replace(" ago", "") : ""} · no return yet`)
+    else { c.bucket = "silent"; r.push(`builder closed without a return · last commit ${ago(c.lastCommit)}`) }
+  }
 }
 
 const ORDER = ["needs", "working", "ready", "silent", "notlaunched", "quiet", "cleanup", "merged"] as const
@@ -328,7 +349,19 @@ function view(frame: Frame) {
   const W = frame.rect.columns
   const s = (fg: number, bg: number = C.bg, extra: object = {}) => frame.styles.style({ fg: hex(fg), bg: hex(bg), ...extra })
   paint(frame, frame.rect, s(C.text))
-  const [head, rule, main, foot] = split(frame.rect, "rows", [1, 1, -1, 1])
+  const chiefs = packetMode() ? [...new Map(state.cards.filter((c) => c.packet?.chief).map((c) => [c.packet!.chief, c])).values()] : []
+  const [head, chiefR, rule, main, foot] = split(frame.rect, "rows", [1, chiefs.length ? 1 : 0, 1, -1, 1])
+  if (chiefs.length) {
+    let cx = text(frame, 1, chiefR.y, " CHIEF ", s(C.bg, C.sub, { bold: true })) + 1
+    for (const c of chiefs) {
+      const col = c.chief ? sessionColor(c.chief.sessionId) ?? C.text : C.faint
+      cx = text(frame, cx, chiefR.y, "● ", s(col, C.bg, { bold: true }))
+      cx = text(frame, cx, chiefR.y, c.packet!.chief, s(col, C.bg, { bold: true })) + 1
+      const st = c.chief ? `${c.chief.status === "busy" ? "working" : c.chief.status}${c.chief.since ? " " + ago(c.chief.since).replace(" ago", "") : ""}` : "not running"
+      cx = text(frame, cx, chiefR.y, `· ${st} · ${c.repo}/${c.packet!.run}`, s(C.faint)) + 3
+    }
+    text(frame, Math.max(cx, W - 16), chiefR.y, "c jump to chief", s(C.faint))
+  }
   const wide = W >= 110
   const [list, , detail] = wide ? split(main, "columns", [-3, 1, -2]) : split(main, "rows", [-3, 0, -2])
 
@@ -346,8 +379,12 @@ function view(frame: Frame) {
   if (reader) {
     paint(frame, main, s(C.text, C.panel))
     text(frame, main.x + 2, main.y, reader.title, s(C.accent, C.panel, { bold: true }))
-    reader.lines.slice(reader.offset, reader.offset + main.rows - 2).forEach((l, i) =>
-      text(frame, main.x + 2, main.y + 2 + i, truncate(l, main.columns - 4), s(/^#/.test(l) ? C.accent : /^---$|^\w+:/.test(l) ? C.faint : C.text, C.panel, { bold: /^#/.test(l) })))
+    reader.lines.slice(reader.offset, reader.offset + main.rows - 2).forEach((l, i) => {
+      const y = main.y + 2 + i
+      if (l.kind === "rule") return void text(frame, main.x + 2, y, "─".repeat(Math.max(0, main.columns - 4)), s(C.rule, C.panel))
+      const col = l.kind === "h" ? (/QUESTION/.test(l.t) ? 0xffb224 : /DECISION/.test(l.t) ? 0xffcf70 : C.accent) : l.kind === "meta" ? C.sub : C.text
+      text(frame, main.x + 2, y, truncate(l.t, main.columns - 4), s(col, C.panel, { bold: l.kind === "h" }))
+    })
     text(frame, 1, foot.y, `↑↓ / space scroll  esc back   ${reader.offset + 1}/${reader.lines.length}`, s(C.faint))
     return
   }
@@ -444,7 +481,7 @@ function view(frame: Frame) {
     }
   }
 
-  const help = "↑↓ select  ⏎ jump to builder  l launch  p read packet  e read return  a all  o PR  x handled  r rescan  q quit"
+  const help = "↑↓ select  ⏎ jump to builder  c chief  l launch  p read packet  e read return  a all  o PR  x handled  r rescan  q quit"
   text(frame, 1, foot.y, help, s(C.faint))
   if (state.flash) text(frame, Math.max(help.length + 3, W - state.flash.length - 1), foot.y, truncate(state.flash, W - help.length - 4), s(C.accent, C.bg, { bold: true }))
 }
@@ -482,15 +519,62 @@ async function act(kind: "jump" | "pr" | "ret") {
 function flash(m: string) { state.flash = m; app.redraw() }
 
 // In-board reader for packet and return files (esc closes).
-let reader: null | { title: string; lines: string[]; offset: number } = null
+let reader: null | { title: string; lines: RLine[]; offset: number } = null
+type RLine = { t: string; kind: "h" | "meta" | "bullet" | "text" | "blank" | "rule" }
+function wrapWords(t: string, w: number, indent = ""): string[] {
+  const out: string[] = []
+  let line = ""
+  for (const word of t.split(/\s+/)) {
+    if (line && (line + " " + word).length > w) { out.push(line); line = indent + word } else line = line ? line + " " + word : word
+  }
+  if (line) out.push(line)
+  return out.length ? out : [""]
+}
 function openReader(file: string) {
-  const w = 110, lines: string[] = []
-  for (const l of readFileSync(file, "utf8").split("\n")) {
-    if (l.length <= w) { lines.push(l); continue }
-    for (let i = 0; i < l.length; i += w) lines.push(l.slice(i, i + w))
+  const W = Math.max(40, Math.min(110, (process.stdout.columns ?? 100) - 6))
+  const raw = readFileSync(file, "utf8")
+  const fm = raw.match(/^---\n([\s\S]*?)\n---\n?/)
+  const lines: RLine[] = []
+  if (fm) {
+    // Frontmatter: only the fields a chief needs, on two compact lines.
+    const get = (k: string) => fm[1]!.match(new RegExp(`^${k}:\\s*(.*)$`, "m"))?.[1]?.trim() ?? ""
+    const meta = [["packet", get("packet")], ["branch", get("branch")], ["returned", get("returned_at")], ["commits", get("commits").replace(/[[\]]/g, "")], ["launch", get("launch") ? "yes" : ""]]
+      .filter(([, v]) => v).map(([k, v]) => `${k} ${v}`)
+    for (const l of wrapWords(meta.join("   ·   "), W)) lines.push({ t: l, kind: "meta" })
+    lines.push({ t: "", kind: "rule" })
+  }
+  for (const l0 of raw.slice(fm?.[0].length ?? 0).split("\n")) {
+    const l = l0.replace(/\*\*/g, "").replace(/`/g, "")
+    if (/^#{1,4}\s/.test(l)) { if (lines.length && lines.at(-1)!.kind !== "blank") lines.push({ t: "", kind: "blank" }); lines.push({ t: l.replace(/^#+\s*/, "").toUpperCase(), kind: "h" }); continue }
+    if (!l.trim()) { if (lines.at(-1)?.kind !== "blank") lines.push({ t: "", kind: "blank" }); continue }
+    const b = l.match(/^(\s*)([-*]|\d+\.)\s+(.*)$/)
+    if (b) { wrapWords(b[3]!, W - 4 - b[1]!.length, "    ").forEach((x, k) => lines.push({ t: (k ? b[1] : b[1] + "  • ") + x, kind: "bullet" })); continue }
+    for (const x of wrapWords(l.trim(), W)) lines.push({ t: x, kind: "text" })
   }
   reader = { title: basename(file), lines, offset: 0 }
   app.redraw()
+}
+
+async function jumpPid(pid: number, label: string) {
+  const sessions = JSON.parse((await sh("rex", ["ls", "--json"])) || '{"sessions":[]}').sessions as { session_id: string }[]
+  for (const s of sessions) {
+    const blocks = JSON.parse((await sh("rex", ["block", "ls", "-s", s.session_id, "--json"])) || '{"blocks":[]}').blocks as { block_id: string; window_id: string }[]
+    for (const b of blocks ?? []) {
+      const st = await sh("rex", ["block", "call", "-s", s.session_id, "-b", b.block_id, "program_status"])
+      if (!new RegExp(`"pid":${pid}[,}]`).test(st)) continue
+      const { clients } = JSON.parse((await sh("rex", ["client", "ls", "--json"])) || '{"clients":[]}') as { clients: { client_id: string; info?: { kind?: string } }[] }
+      await Promise.all(clients.filter((x) => x.info?.kind === "app").map((x) => sh("rex", ["-C", x.client_id, "do", "session.select", `session_id=${s.session_id}`, `window_id=${b.window_id}`])))
+      await sh("rex", ["focus", "-s", s.session_id, b.block_id])
+      return flash(`→ ${label}`)
+    }
+  }
+  flash(`${label}: pane not found in Rex`)
+}
+async function jumpChief() {
+  const it = items()[state.cursor]
+  const c = it?.kind === "card" ? it.card : state.cards.find((x) => x.chief)
+  if (!c?.chief) return flash(c?.packet?.chief ? `chief "${c.packet.chief}" is not running` : "no chief for this card")
+  await jumpPid(c.chief.pid, `chief ${c.packet!.chief}`)
 }
 
 let armed = 0
@@ -538,6 +622,7 @@ const app = runApp({
     else if (key.text === "o") void act("pr")
     else if (key.text === "p") { const c = items()[state.cursor]; if (c?.kind === "card" && c.card.packet) openReader(c.card.packet.file); else flash("not a packet") }
     else if (key.text === "l") void launch()
+    else if (key.text === "c") void jumpChief()
     else if (key.text === "e") void act("ret")
     else if (key.text === "x") {
       const it = items()[state.cursor]
