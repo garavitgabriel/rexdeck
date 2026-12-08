@@ -1,0 +1,62 @@
+// Settings for every rexdeck app. Nothing personal is hard-coded: paths, hubs and their
+// commands live in ~/.config/rexdeck/config.json (or $REXDECK_CONFIG). See examples/config.json.
+import { existsSync, readFileSync } from "node:fs"
+import { homedir } from "node:os"
+import { dirname, join, resolve } from "node:path"
+import { fileURLToPath } from "node:url"
+
+export const HOME = homedir()
+export const SRC = dirname(fileURLToPath(import.meta.url))
+export const CLI = join(SRC, "cli.ts")
+export const STATE_DIR = join(process.env.XDG_STATE_HOME ?? join(HOME, ".local/state"), "rexdeck")
+export const CONFIG_PATH = process.env.REXDECK_CONFIG ?? join(process.env.XDG_CONFIG_HOME ?? join(HOME, ".config"), "rexdeck/config.json")
+
+/** A hub is an all-day chief session (e.g. a "hub" skill). Everything about it is data. */
+export type HubConfig = {
+  label: string
+  /** Matches the hub's Claude session: a regex tested against its session name. */
+  sessionMatch?: string
+  /** Where the hub keeps state. `kind` picks the reader; see src/hubs.ts. */
+  state?: { kind: "kv" | "markdown-ledger"; path: string }
+  /** Task list, optional. `pipe` = "- id | status | owner | area | due | added | text" lines. */
+  tasks?: { kind: "pipe"; path: string; waitingStatuses?: string[]; activeStatuses?: string[] }
+  /** Folder of relay files (newest is shown). */
+  relays?: { dir: string; glob?: string }
+  /** Folder(s) of builder return files. */
+  returns?: string[]
+  /** Context % at which the hub relays: [warn, urgent]. */
+  relayAt?: [number, number]
+  /** Section headings for the markdown-ledger reader (matched loosely, case-insensitive). */
+  sections?: { waiting?: string[]; running?: string[]; elsewhere?: string[]; done?: string[] }
+  /** Cockpit keys → text typed into the hub's pane. */
+  commands?: Record<string, { label: string; send: string }>
+}
+
+export type Config = {
+  builders: { returns: string[]; repos: string[]; scanRoot: string; days: number; silentHours: number; every: number }
+  hubs: Record<string, HubConfig>
+  defaultHub?: string
+}
+
+const DEFAULTS: Config = {
+  builders: { returns: [], repos: [], scanRoot: "~/Projects", days: 14, silentHours: 3, every: 30 },
+  hubs: {},
+}
+
+export const expand = (p: string) => resolve(p.replace(/^~(?=$|\/)/, HOME))
+
+export function loadConfig(): Config {
+  let user: Partial<Config> = {}
+  if (existsSync(CONFIG_PATH)) {
+    try { user = JSON.parse(readFileSync(CONFIG_PATH, "utf8")) } catch (e) { console.error(`rexdeck: bad config ${CONFIG_PATH}: ${(e as Error).message}`) }
+  }
+  const cfg: Config = { ...DEFAULTS, ...user, builders: { ...DEFAULTS.builders, ...(user.builders ?? {}) }, hubs: user.hubs ?? {} }
+  cfg.builders.returns = cfg.builders.returns.map(expand)
+  cfg.builders.repos = cfg.builders.repos.map(expand)
+  cfg.builders.scanRoot = expand(cfg.builders.scanRoot)
+  return cfg
+}
+
+/** argv helpers shared by the apps. */
+export const argv = () => process.argv.slice(2)
+export const opt = (name: string) => argv().flatMap((a, i, all) => (a === name && all[i + 1] ? [all[i + 1]!] : []))

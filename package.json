@@ -1,0 +1,11 @@
+{
+  "name": "rexdeck",
+  "version": "0.1.0",
+  "description": "Terminal cockpits for Claude Code agents running in Rex: agent board, builder triage, context gauge, hub cockpit.",
+  "type": "module",
+  "bin": { "rexdeck": "src/cli.ts" },
+  "engines": { "node": ">=24" },
+  "license": "MIT",
+  "dependencies": { "tui": "0.4.1" },
+  "files": ["src", "examples", "README.md", "LICENSE"]
+}

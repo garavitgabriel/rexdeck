@@ -1,0 +1,91 @@
+{
+  "defaultHub": "myhub",
+  "builders": {
+    "returns": [
+      "~/notes/builder-returns"
+    ],
+    "repos": [],
+    "scanRoot": "~/Projects",
+    "days": 14,
+    "silentHours": 3,
+    "every": 30
+  },
+  "hubs": {
+    "myhub": {
+      "label": "My hub",
+      "sessionMatch": "hub",
+      "state": {
+        "kind": "kv",
+        "path": "~/notes/hub/tick.txt"
+      },
+      "tasks": {
+        "kind": "pipe",
+        "path": "~/notes/backlog.md",
+        "waitingStatuses": [
+          "waiting"
+        ],
+        "activeStatuses": [
+          "doing",
+          "handed-off"
+        ]
+      },
+      "relays": {
+        "dir": "~/notes/hub",
+        "glob": "relay-*.md"
+      },
+      "returns": [
+        "~/notes/builder-returns"
+      ],
+      "relayAt": [
+        60,
+        90
+      ],
+      "commands": {
+        "s": {
+          "label": "status",
+          "send": "/hub status"
+        },
+        "r": {
+          "label": "relay",
+          "send": "/hub relay"
+        },
+        "p": {
+          "label": "pause",
+          "send": "/hub pause"
+        }
+      }
+    },
+    "ledger-hub": {
+      "label": "Ledger hub",
+      "state": {
+        "kind": "markdown-ledger",
+        "path": "~/notes/hub/ledger.md"
+      },
+      "sections": {
+        "waiting": [
+          "waiting on me"
+        ],
+        "running": [
+          "running"
+        ],
+        "elsewhere": [
+          "owned by another session",
+          "waiting on others"
+        ],
+        "done": [
+          "done today"
+        ]
+      },
+      "relayAt": [
+        75,
+        90
+      ],
+      "commands": {
+        "s": {
+          "label": "status",
+          "send": "/hub status"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,417 @@
+// rexdeck builders — chief's triage board for parallel builders. Built on vercel-labs/tui.
+//
+//   rexdeck builders [--repo PATH]... [--returns DIR]... [--hours N] [--days N] [--every SECONDS]
+//
+// Defaults come from config.json → builders (returns folders, repos, or every repo under scanRoot
+// with more than one worktree). Read-only: it never pushes, merges or writes, except its own
+// handled-returns list in the state folder.
+//
+// One card per builder worktree, triaged:
+//   NEEDS YOU  return has open questions / unilateral decisions / deviations · PR checks failing ·
+//              PR open with no review · PR based on a branch other than main
+//   READY      PR open, checks green, reviewed → only your merge left
+//   WORKING    a live Claude session is running in the worktree
+//   SILENT     work in the worktree, no live session, no return, quiet for > --hours
+//   CLEAN UP   PR merged/closed, or nothing ahead and clean → worktree can go
+// Plus orphan returns (recent returns with open items that match no worktree).
+
+import { execFile } from "node:child_process"
+import { readFileSync, readdirSync, statSync, existsSync, realpathSync, mkdirSync, writeFileSync } from "node:fs"
+import { homedir } from "node:os"
+import { join, basename, resolve, dirname } from "node:path"
+import { matchesShortcut, runApp, split, text, paint, truncate, type Frame } from "tui"
+
+// tui reads a plain number as a 256-palette index; truecolor must be "#rrggbb".
+const hex = (n?: number) => (n === undefined ? undefined : (`#${n.toString(16).padStart(6, "0")}` as `#${string}`))
+
+import { loadConfig, opt, STATE_DIR } from "../config.ts"
+const HOME = homedir()
+const CFG = loadConfig().builders
+const RETURNS = opt("--returns").length ? opt("--returns").map((p) => resolve(p)) : CFG.returns
+const SILENT_H = Number(opt("--hours")[0] ?? CFG.silentHours)
+const RECENT_DAYS = Number(opt("--days")[0] ?? CFG.days)
+
+// ── data ─────────────────────────────────────────────────────────────────────────────────
+type Ret = { file: string; title: string; branch: string; repo: string; at: number; open: string[]; decisions: string[]; deviations: string[] }
+type PR = { number: number; state: string; isDraft: boolean; reviewDecision: string; baseRefName: string; url: string; title: string; checks: "pass" | "fail" | "pending" | "none"; updatedAt: string }
+type Card = {
+  bucket: "needs" | "ready" | "working" | "silent" | "cleanup" | "quiet"
+  repo: string; path: string; branch: string; ahead: number; dirty: number; lastCommit: number
+  session?: { pid: number; status: string; waitingFor?: string }; pr?: PR; ret?: Ret; reasons: string[]
+}
+
+function sh(cmd: string, args: string[], cwd?: string): Promise<string> {
+  return new Promise((res) => execFile(cmd, args, { cwd, timeout: 15000, maxBuffer: 16 << 20 }, (e, out) => res(e ? "" : out)))
+}
+
+async function discoverRepos(): Promise<string[]> {
+  if (opt("--repo").length) return opt("--repo").map((p) => realpathSync(resolve(p)))
+  if (CFG.repos.length) return CFG.repos.filter(existsSync).map((p) => realpathSync(p))
+  const root = CFG.scanRoot
+  const out: string[] = []
+  await Promise.all(readdirSync(root).map(async (d) => {
+    const p = join(root, d)
+    if (!existsSync(join(p, ".git")) || !statSync(join(p, ".git")).isDirectory()) return
+    const wt = await sh("git", ["worktree", "list", "--porcelain"], p)
+    if ((wt.match(/^worktree /gm) ?? []).length > 1) out.push(p)
+  }))
+  return out.sort()
+}
+
+function section(body: string, heading: RegExp): string[] {
+  const m = body.split(/^## /m).find((s) => heading.test(s.split("\n")[0] ?? ""))
+  if (!m) return []
+  return m.split("\n").slice(1).map((l) => l.trim()).filter((l) => /^[-*\d]/.test(l) && !/^[-*]\s*(none|n\/a|—|-)\.?$/i.test(l))
+    .map((l) => l.replace(/^[-*]\s*|\d+\.\s*/, "").replace(/\*\*/g, ""))
+}
+
+function loadReturns(): Ret[] {
+  const out: Ret[] = []
+  const cutoff = Date.now() - RECENT_DAYS * 86400e3
+  for (const dir of RETURNS) {
+    if (!existsSync(dir)) continue
+    for (const f of readdirSync(dir)) {
+      if (!f.endsWith(".md") || !/return/i.test(f)) continue
+      const p = join(dir, f)
+      const st = statSync(p)
+      const raw = readFileSync(p, "utf8")
+      const fm = raw.match(/^---\n([\s\S]*?)\n---/)?.[1] ?? ""
+      const get = (k: string) => fm.match(new RegExp(`^${k}:\\s*(.*)$`, "m"))?.[1]?.trim().replace(/^["']|["']$/g, "") ?? ""
+      const at = Date.parse(get("returned_at").replace(" ", "T")) || st.mtimeMs
+      if (at < cutoff && opt("--returns").length === 0 && out.length > 400) continue
+      out.push({
+        file: p, title: (get("title") || f).replace(/^Builder return —\s*/i, ""), branch: get("branch"), repo: get("repo") || get("origin_project"), at,
+        open: section(raw, /open questions/i), decisions: section(raw, /unilateral/i), deviations: section(raw, /deviation/i),
+      })
+    }
+  }
+  return out.sort((a, b) => b.at - a.at)
+}
+
+// Handled returns: the chief pressed x. Kept in the board's own state file; return files are never edited.
+const HANDLED = join(STATE_DIR, "handled.txt")
+const handled = new Set<string>(existsSync(HANDLED) ? readFileSync(HANDLED, "utf8").split("\n").filter(Boolean) : [])
+function markHandled(file: string) {
+  if (handled.has(file)) { handled.delete(file) } else handled.add(file)
+  mkdirSync(dirname(HANDLED), { recursive: true })
+  writeFileSync(HANDLED, [...handled].join("\n") + "\n")
+}
+
+// Review verdict files (packet flow): any .md in the returns folders with a "## Verdict" heading.
+let verdicts: { text: string; at: number }[] = []
+function loadVerdicts() {
+  verdicts = []
+  for (const dir of RETURNS) {
+    if (!existsSync(dir)) continue
+    for (const f of readdirSync(dir)) {
+      if (!f.endsWith(".md") || !/review/i.test(f)) continue
+      const p = join(dir, f), t = readFileSync(p, "utf8")
+      if (/^## Verdict/m.test(t)) verdicts.push({ text: t, at: statSync(p).mtimeMs })
+    }
+  }
+}
+
+function liveSessions(): Map<string, { pid: number; status: string; waitingFor?: string }> {
+  const m = new Map<string, { pid: number; status: string; waitingFor?: string }>()
+  const dir = join(HOME, ".claude/sessions")
+  if (!existsSync(dir)) return m
+  for (const f of readdirSync(dir)) {
+    if (!f.endsWith(".json")) continue
+    try {
+      const d = JSON.parse(readFileSync(join(dir, f), "utf8"))
+      try { process.kill(d.pid, 0) } catch { continue } // dead process
+      m.set(d.cwd, { pid: d.pid, status: d.status ?? "idle", waitingFor: d.waitingFor })
+    } catch {}
+  }
+  return m
+}
+
+function checksOf(rollup: any[]): PR["checks"] {
+  if (!rollup?.length) return "none"
+  const v = rollup.map((c) => (c.conclusion || c.state || c.status || "").toUpperCase())
+  if (v.some((x) => /FAIL|ERROR|CANCEL|TIMED_OUT|ACTION_REQUIRED/.test(x))) return "fail"
+  if (v.some((x) => /PENDING|QUEUED|IN_PROGRESS|EXPECTED/.test(x) || x === "")) return "pending"
+  return "pass"
+}
+
+async function scanRepo(repo: string, sessions: Map<string, any>, returns: Ret[]): Promise<Card[]> {
+  const porcelain = await sh("git", ["worktree", "list", "--porcelain"], repo)
+  const wts = porcelain.split("\n\n").map((b) => ({
+    path: b.match(/^worktree (.*)$/m)?.[1] ?? "", branch: (b.match(/^branch refs\/heads\/(.*)$/m)?.[1] ?? "(detached)"),
+  })).filter((w) => w.path && w.path !== repo)
+  const main = (await sh("git", ["rev-parse", "--verify", "-q", "origin/main"], repo)).trim() ? "origin/main" : "main"
+  const prsRaw = await sh("gh", ["pr", "list", "--state", "all", "--limit", "100", "--json", "number,state,isDraft,reviewDecision,statusCheckRollup,baseRefName,headRefName,url,title,updatedAt"], repo)
+  const prs = new Map<string, PR>()
+  try {
+    for (const p of JSON.parse(prsRaw || "[]")) if (!prs.has(p.headRefName)) prs.set(p.headRefName, { ...p, checks: checksOf(p.statusCheckRollup) })
+  } catch {}
+  return Promise.all(wts.map(async (w) => {
+    const [ahead, dirty, last] = await Promise.all([
+      sh("git", ["rev-list", "--count", `${main}..HEAD`], w.path),
+      sh("git", ["status", "--porcelain"], w.path),
+      sh("git", ["log", "-1", "--format=%ct"], w.path),
+    ])
+    const card: Card = {
+      bucket: "quiet", repo: basename(repo), path: w.path, branch: w.branch,
+      ahead: Number(ahead.trim() || 0), dirty: dirty.split("\n").filter(Boolean).length, lastCommit: Number(last.trim() || 0) * 1000,
+      session: sessions.get(w.path), pr: prs.get(w.branch), reasons: [],
+      ret: returns.find((r) => r.branch && r.branch === w.branch) ?? returns.find((r) => r.file.includes(basename(w.path))),
+    }
+    triage(card)
+    return card
+  }))
+}
+
+function triage(c: Card) {
+  const r = c.reasons
+  if (c.session?.status === "waiting") r.push(`builder waiting for ${c.session.waitingFor ?? "you"}`)
+  const live = c.ahead > 0 || c.dirty > 0 || c.pr?.state === "OPEN" || !!c.session
+  if (c.ret && (!live || Date.now() - c.ret.at > RECENT_DAYS * 86400e3 || handled.has(c.ret.file))) c.ret = undefined
+  if (c.ret?.open.length) r.push(`${c.ret.open.length} open question${c.ret.open.length > 1 ? "s" : ""}`)
+  if (c.ret?.decisions.length) r.push(`${c.ret.decisions.length} unilateral decision${c.ret.decisions.length > 1 ? "s" : ""}`)
+  if (c.ret?.deviations.length) r.push(`${c.ret.deviations.length} deviation${c.ret.deviations.length > 1 ? "s" : ""}`)
+  const pr = c.pr
+  if (pr?.state === "OPEN") {
+    if (pr.checks === "fail") r.push("checks failing")
+    const v = verdicts.find((f) => f.text.includes(`/pull/${pr.number}`) || f.text.includes(c.branch))
+    if (!pr.reviewDecision && !v) r.push("no review verdict")
+    else if (v && Date.parse(pr.updatedAt) > v.at + 60e3) r.push("pushed after verdict — re-check")
+    if (pr.baseRefName && !/^(main|master)$/.test(pr.baseRefName)) r.push(`stacked on ${pr.baseRefName}`)
+  }
+  const quietH = (Date.now() - c.lastCommit) / 3600e3
+  if (c.session?.status === "waiting") c.bucket = "needs"
+  else if (c.session?.status === "busy") c.bucket = "working"
+  else if (r.length) c.bucket = "needs"
+  else if (pr?.state === "OPEN" && pr.checks !== "fail" && !pr.isDraft) { c.bucket = "ready"; r.push(pr.checks === "pending" ? "checks running" : "green · your merge") }
+  else if (pr && pr.state !== "OPEN") { c.bucket = "cleanup"; r.push(`PR ${pr.state.toLowerCase()} · remove worktree`) }
+  else if (!c.ahead && !c.dirty && !c.session) { c.bucket = "cleanup"; r.push("nothing ahead · remove worktree") }
+  else if (!c.session && !c.ret && quietH > SILENT_H) { c.bucket = "silent"; r.push(`no session, no return · ${ago(c.lastCommit)}`) }
+  if (c.bucket === "working" && r.length === 0) r.push(c.session!.status)
+}
+
+const ORDER = ["needs", "working", "ready", "silent", "cleanup", "quiet"] as const
+const B: Record<string, { word: string; color: number; glyph: string }> = {
+  needs: { word: "NEEDS YOU", color: 0xffb224, glyph: "◆" },
+  working: { word: "WORKING", color: 0x52a8ff, glyph: "●" },
+  ready: { word: "READY", color: 0x62c073, glyph: "✓" },
+  silent: { word: "SILENT", color: 0xff6166, glyph: "◌" },
+  cleanup: { word: "CLEAN UP", color: 0x7a8490, glyph: "⌫" },
+  quiet: { word: "IN FLIGHT", color: 0x9aa3ae, glyph: "○" },
+}
+
+const state = { cards: [] as Card[], orphans: [] as Ret[], cursor: 0, offset: 0, loading: true, scanned: 0, repos: [] as string[], flash: "", hit: [] as { y: number; i: number }[] }
+
+async function scan() {
+  const repos = await discoverRepos()
+  const sessions = liveSessions()
+  const returns = loadReturns()
+  loadVerdicts()
+  const cards = (await Promise.all(repos.map((r) => scanRepo(r, sessions, returns)))).flat()
+  const used = new Set(cards.map((c) => c.ret?.file))
+  // A return is superseded when a newer return exists for the same branch (the chief already answered it).
+  const newest = new Map<string, string>()
+  for (const r of returns) if (r.branch && !newest.has(r.branch)) newest.set(r.branch, r.file) // returns are newest-first
+  state.orphans = returns.filter((r) => !used.has(r.file) && !handled.has(r.file) && (!r.branch || newest.get(r.branch) === r.file) && (r.open.length || r.decisions.length) && Date.now() - r.at < RECENT_DAYS * 86400e3).slice(0, 20)
+  state.cards = cards.sort((a, b) => ORDER.indexOf(a.bucket) - ORDER.indexOf(b.bucket) || b.lastCommit - a.lastCommit)
+  state.repos = repos
+  state.loading = false
+  state.scanned = Date.now()
+  app.redraw()
+}
+
+// Items = cards then orphan returns, one list for the cursor.
+type Item = { kind: "card"; card: Card } | { kind: "ret"; ret: Ret }
+const items = (): Item[] => [...state.cards.map((card) => ({ kind: "card" as const, card })), ...state.orphans.map((ret) => ({ kind: "ret" as const, ret }))]
+
+function ago(ms: number) {
+  if (!ms) return "never"
+  const s = Math.max(0, (Date.now() - ms) / 1000)
+  if (s < 60) return `${Math.floor(s)}s ago`
+  if (s < 3600) return `${Math.floor(s / 60)}m ago`
+  if (s < 86400) return `${Math.floor(s / 3600)}h ago`
+  return `${Math.floor(s / 86400)}d ago`
+}
+
+// ── drawing ──────────────────────────────────────────────────────────────────────────────
+const C = { bg: 0x0b0d10, card: 0x14171c, sel: 0x1c2633, panel: 0x101318, text: 0xeceff4, sub: 0x9aa3ae, faint: 0x5b6470, rule: 0x232830, accent: 0x7cc4ff }
+
+function view(frame: Frame) {
+  const W = frame.rect.columns
+  const s = (fg: number, bg: number = C.bg, extra: object = {}) => frame.styles.style({ fg: hex(fg), bg: hex(bg), ...extra })
+  paint(frame, frame.rect, s(C.text))
+  const [head, rule, main, foot] = split(frame.rect, "rows", [1, 1, -1, 1])
+  const wide = W >= 110
+  const [list, , detail] = wide ? split(main, "columns", [-3, 1, -2]) : split(main, "rows", [-3, 0, -2])
+
+  // Header pills.
+  let x = text(frame, 1, head.y, " BUILDERS ", s(C.bg, 0xffb224, { bold: true })) + 2
+  for (const k of ORDER) {
+    const n = state.cards.filter((c) => c.bucket === k).length
+    if (n) x = text(frame, x, head.y, ` ${B[k]!.glyph} ${n} ${B[k]!.word.toLowerCase()} `, s(B[k]!.color, C.card, { bold: k === "needs" })) + 1
+  }
+  if (state.orphans.length) x = text(frame, x, head.y, ` ✉ ${state.orphans.length} returns w/ open items `, s(C.accent, C.card)) + 1
+  const right = state.loading ? "scanning…" : `${state.repos.length} repos · ${ago(state.scanned)}`
+  text(frame, Math.max(x + 1, W - right.length - 1), head.y, right, s(C.faint))
+  text(frame, 0, rule.y, "─".repeat(W), s(C.rule))
+
+  // List.
+  const all = items()
+  if (state.cursor >= all.length) state.cursor = Math.max(0, all.length - 1)
+  const CARD = 3
+  const fit = Math.max(1, Math.floor(list.rows / CARD))
+  if (state.cursor < state.offset) state.offset = state.cursor
+  if (state.cursor >= state.offset + fit) state.offset = state.cursor - fit + 1
+  state.hit = []
+  for (let i = state.offset; i < all.length && i < state.offset + fit; i++) {
+    const it = all[i]!
+    const y = list.y + (i - state.offset) * CARD
+    const sel = i === state.cursor
+    const bg = sel ? C.sel : C.card
+    const lw = list.columns - 1
+    paint(frame, { x: list.x + 1, y, columns: lw, rows: 2 }, s(C.text, bg))
+    if (it.kind === "card") {
+      const c = it.card, b = B[c.bucket]!
+      text(frame, list.x + 1, y, "▌", s(b.color, bg)); text(frame, list.x + 1, y + 1, "▌", s(b.color, bg))
+      let cx = text(frame, list.x + 3, y, ` ${b.glyph} ${b.word} `, s(c.bucket === "needs" ? C.bg : b.color, c.bucket === "needs" ? b.color : bg, { bold: true })) + 1
+      const tag = `${c.ahead}↑${c.dirty ? ` ${c.dirty}✎` : ""}${c.pr ? ` #${c.pr.number}` : ""}`
+      cx = text(frame, cx, y, truncate(c.branch, Math.max(6, lw - cx - tag.length - 4)), s(C.text, bg, { bold: true })) + 2
+      text(frame, list.x + lw - tag.length - 1, y, tag, s(C.sub, bg))
+      const why = c.reasons.join(" · ")
+      cx = text(frame, list.x + 5, y + 1, truncate(c.repo, 22), s(C.faint, bg)) + 2
+      text(frame, cx, y + 1, truncate(why || ago(c.lastCommit), lw - cx - 1), s(c.bucket === "needs" ? 0xffcf70 : C.sub, bg, { italic: true }))
+    } else {
+      const r = it.ret
+      text(frame, list.x + 1, y, "▌", s(C.accent, bg)); text(frame, list.x + 1, y + 1, "▌", s(C.accent, bg))
+      const cx = text(frame, list.x + 3, y, " ✉ RETURN ", s(C.accent, bg, { bold: true })) + 1
+      text(frame, cx, y, truncate(r.title, lw - cx - 10), s(C.text, bg, { bold: true }))
+      text(frame, list.x + lw - 9, y, ago(r.at).padStart(8), s(C.faint, bg))
+      const why = [r.open.length && `${r.open.length} open q`, r.decisions.length && `${r.decisions.length} decisions`, r.deviations.length && `${r.deviations.length} deviations`].filter(Boolean).join(" · ")
+      text(frame, list.x + 5, y + 1, truncate(`${r.repo || "—"}  ${why}`, lw - 6), s(0xffcf70, bg, { italic: true }))
+    }
+    if (sel) text(frame, list.x + lw - 0, y, "◂", s(C.accent, bg, { bold: true }))
+    state.hit.push({ y, i }, { y: y + 1, i })
+  }
+  if (!all.length) text(frame, list.x + 3, list.y + 1, state.loading ? "Scanning worktrees, PRs and returns…" : "No builder worktrees or open returns found.", s(C.sub))
+  if (all.length > fit) text(frame, list.x + list.columns - 16, list.y + list.rows - 1, ` ${state.offset + 1}–${Math.min(all.length, state.offset + fit)} of ${all.length} `, s(C.faint, C.card))
+
+  // Detail panel: everything the chief would open files to find.
+  if (detail.rows > 2 && detail.columns > 20) {
+    paint(frame, detail, s(C.text, C.panel))
+    const d = { x: detail.x + 2, y: detail.y + 1, w: detail.columns - 4 }
+    let y = d.y
+    const line = (label: string, value: string, col = C.text) => {
+      if (y >= detail.y + detail.rows - 1) return
+      text(frame, d.x, y, label.padEnd(9), s(C.faint, C.panel))
+      text(frame, d.x + 9, y++, truncate(value, d.w - 9), s(col, C.panel))
+    }
+    const list2 = (title: string, rows: string[], col: number) => {
+      if (!rows.length || y >= detail.y + detail.rows - 2) return
+      y++
+      text(frame, d.x, y++, title.toUpperCase(), s(col, C.panel, { bold: true }))
+      for (const r of rows) {
+        if (y >= detail.y + detail.rows - 1) break
+        text(frame, d.x, y++, truncate(`• ${r}`, d.w), s(C.text, C.panel))
+      }
+    }
+    const it = all[state.cursor]
+    if (it?.kind === "card") {
+      const c = it.card
+      text(frame, d.x, y++, truncate(c.branch, d.w), s(C.text, C.panel, { bold: true }))
+      y++
+      line("repo", c.repo)
+      line("path", c.path.replace(HOME, "~"), C.sub)
+      line("commits", `${c.ahead} ahead of main · ${c.dirty} uncommitted · last ${ago(c.lastCommit)}`)
+      line("session", c.session ? `claude pid ${c.session.pid} · ${c.session.status}` : "none running", c.session ? 0x52a8ff : C.faint)
+      line("PR", c.pr ? `#${c.pr.number} ${c.pr.state.toLowerCase()}${c.pr.isDraft ? " draft" : ""} · checks ${c.pr.checks} · review ${c.pr.reviewDecision?.toLowerCase() || "none"} · base ${c.pr.baseRefName}` : "none", c.pr ? C.text : C.faint)
+      line("return", c.ret ? `${basename(c.ret.file)} · ${ago(c.ret.at)}` : "none yet", c.ret ? C.text : C.faint)
+      list2("Open questions", c.ret?.open ?? [], 0xffb224)
+      list2("Unilateral decisions", c.ret?.decisions ?? [], 0xffcf70)
+      list2("Deviations", c.ret?.deviations ?? [], C.sub)
+    } else if (it?.kind === "ret") {
+      const r = it.ret
+      text(frame, d.x, y++, truncate(r.title, d.w), s(C.text, C.panel, { bold: true }))
+      y++
+      line("repo", r.repo || "—")
+      line("branch", r.branch || "—")
+      line("file", basename(r.file), C.sub)
+      line("returned", ago(r.at))
+      list2("Open questions", r.open, 0xffb224)
+      list2("Unilateral decisions", r.decisions, 0xffcf70)
+      list2("Deviations", r.deviations, C.sub)
+    }
+  }
+
+  const help = "↑↓/click select  ⏎ jump  o PR  e return  x handled  r rescan  q quit"
+  text(frame, 1, foot.y, help, s(C.faint))
+  if (state.flash) text(frame, Math.max(help.length + 3, W - state.flash.length - 1), foot.y, truncate(state.flash, W - help.length - 4), s(C.accent, C.bg, { bold: true }))
+}
+
+async function act(kind: "jump" | "pr" | "ret") {
+  const it = items()[state.cursor]
+  if (!it) return
+  if (kind === "ret") {
+    const f = it.kind === "ret" ? it.ret.file : it.card.ret?.file
+    if (!f) return flash("no return file")
+    await sh("rex", ["open", f]); return flash(`opened ${basename(f)}`)
+  }
+  if (it.kind !== "card") return flash("returns have no session or PR here")
+  const c = it.card
+  if (kind === "pr") {
+    if (!c.pr) return flash("no PR for this branch")
+    await sh("rex", ["open", c.pr.url]); return flash(`opened PR #${c.pr.number}`)
+  }
+  // jump: find the Rex pane whose Claude process is this worktree's session, else open one there.
+  if (c.session) {
+    const sessions = JSON.parse((await sh("rex", ["ls", "--json"])) || '{"sessions":[]}').sessions as { session_id: string }[]
+    for (const s of sessions) {
+      const blocks = JSON.parse((await sh("rex", ["block", "ls", "-s", s.session_id, "--json"])) || '{"blocks":[]}').blocks as { block_id: string; window_id: string }[]
+      for (const b of blocks) {
+        const t = await sh("rex", ["block", "call", "-b", b.block_id, "title"])
+        if (t.includes(`"pid":${c.session.pid}`)) {
+          await sh("rex", ["focus", "-s", s.session_id, b.block_id])
+          return flash(`→ ${c.branch}`)
+        }
+      }
+    }
+  }
+  flash(c.session ? "session's pane not found in Rex" : "no live session in this worktree")
+}
+function flash(m: string) { state.flash = m; app.redraw() }
+
+const app = runApp({
+  view,
+  mouse: true,
+  keys: (key) => {
+    const n = items().length
+    if (key.name === "mouse" && key.mouse) {
+      const m = key.mouse
+      if (m.action === "scroll-up") state.cursor = Math.max(0, state.cursor - 1)
+      else if (m.action === "scroll-down") state.cursor = Math.min(n - 1, state.cursor + 1)
+      else if (m.action === "press" && m.button === "left") {
+        const h = state.hit.find((h) => h.y === m.y)
+        if (!h) return false
+        state.cursor = h.i
+      } else return false
+      return true
+    }
+    if (matchesShortcut(key, "up") || key.text === "k") state.cursor = Math.max(0, state.cursor - 1)
+    else if (matchesShortcut(key, "down") || key.text === "j") state.cursor = Math.min(n - 1, state.cursor + 1)
+    else if (matchesShortcut(key, "enter")) void act("jump")
+    else if (key.text === "o") void act("pr")
+    else if (key.text === "e") void act("ret")
+    else if (key.text === "x") {
+      const it = items()[state.cursor]
+      const f = it?.kind === "ret" ? it.ret.file : it?.card.ret?.file
+      if (f) { markHandled(f); flash(handled.has(f) ? `handled: ${basename(f)}` : `reopened: ${basename(f)}`); state.loading = true; void scan() }
+      else flash("no return on this card")
+    }
+    else if (key.text === "r") { state.loading = true; void scan() }
+    else if (key.text === "q") app.exit(0)
+    else return false
+    return true
+  },
+})
+
+void scan()
+setInterval(() => void scan(), Number(opt("--every")[0] ?? CFG.every) * 1000)
+setInterval(() => app.redraw(), 1000)
