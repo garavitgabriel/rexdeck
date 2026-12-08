@@ -28,7 +28,7 @@ const SNAPSHOT_FILE = join(STATE_DIR, `hub-${HUB_KEY}.json`)
 
 // ── readers ──────────────────────────────────────────────────────────────────────────────
 type Item = { text: string; meta?: string; source: string }
-type Agent = { id: string; desc: string; type: string; launched: string; finished: boolean; notified: boolean; seen: boolean; inLedger: boolean; result: string }
+type Agent = { id: string; desc: string; type: string; launched: string; finished: boolean; notified: boolean; reported: boolean; seen: boolean; inLedger: boolean; result: string }
 type Peer = { name: string; status: string; waitingFor?: string; ctx: number; pid: number }
 type Session = { pid: number; sessionId: string; name: string; cwd: string; status: string; waitingFor?: string }
 
@@ -96,7 +96,8 @@ function lastAssistantText(path: string): string {
     try {
       const o = JSON.parse(lines[i]!)
       if (o.type !== "assistant") continue
-      const t = (o.message?.content ?? []).filter((c: any) => c.type === "text").map((c: any) => c.text).join("\n").trim()
+      // A final text reply, or a result the agent sent with a message tool (SendMessage etc.).
+      const t = (o.message?.content ?? []).map((c: any) => c.type === "text" ? c.text : c.type === "tool_use" && typeof c.input?.message === "string" ? c.input.message : "").filter(Boolean).join("\n").trim()
       if (t) return t
     } catch {}
   }
@@ -115,15 +116,20 @@ function delegated(transcript: string, ledgerText: string): Agent[] {
   const subdir = join(transcript.replace(/\.jsonl$/, ""), "subagents")
   const agents = new Map<string, Agent>()
   const notified = new Set<string>()
+  // An agent's result is "reported" once the hub has written a reply after the result reached it.
+  const pending = new Set<string>(), reported = new Set<string>()
   for (const l of readFileSync(transcript, "utf8").split("\n")) {
     if (!l) continue
-    if (l.includes("<task-notification>")) for (const m of l.matchAll(/<task-id>([^<]+)<\/task-id>/g)) notified.add(m[1]!)
+    if (l.includes("<task-id>") && !l.includes('"queue-operation"') && !l.includes('"enqueue"')) for (const m of l.matchAll(/<task-id>([^<]+)<\/task-id>/g)) { notified.add(m[1]!); if (!reported.has(m[1]!)) pending.add(m[1]!) }
+    if (pending.size && l.includes('"type":"assistant"') && l.includes('"type":"text"')) {
+      try { const o = JSON.parse(l); if ((o.message?.content ?? []).some((c: any) => c.type === "text" && c.text?.trim())) { for (const id of pending) reported.add(id); pending.clear() } } catch {}
+    }
     if (!l.includes("agentId")) continue
     try {
       const o = JSON.parse(l)
       const r = o.toolUseResult
       if (r && typeof r === "object" && r.agentId && !agents.has(r.agentId)) {
-        agents.set(r.agentId, { id: r.agentId, desc: r.description ?? "", type: "", launched: o.timestamp ?? "", finished: r.status === "completed", notified: false, seen: false, inLedger: false, result: "" })
+        agents.set(r.agentId, { id: r.agentId, desc: r.description ?? "", type: "", launched: o.timestamp ?? "", finished: r.status === "completed", notified: false, reported: false, seen: false, inLedger: false, result: "" })
       }
     } catch {}
   }
@@ -133,6 +139,7 @@ function delegated(transcript: string, ledgerText: string): Agent[] {
     a.notified = notified.has(a.id)
     a.seen = seen.has(a.id)
     a.inLedger = !!ledgerText && (ledgerText.includes(a.id.slice(0, 8)) || (a.desc.length > 12 && ledgerText.includes(a.desc)))
+    a.reported = reported.has(a.id) || a.inLedger
     if (a.finished) a.result = lastAssistantText(join(subdir, `agent-${a.id}.jsonl`))
   }
   return [...agents.values()].sort((a, b) => b.launched.localeCompare(a.launched))
@@ -156,9 +163,9 @@ function nextTick(cron: string): number {
 type Col = "waiting" | "delegated" | "elsewhere"
 const state = {
   hub: undefined as Session | undefined, pane: "", paneSession: "", rexState: "", ctx: { pct: -1, stale: true },
-  kv: {} as Record<string, string>, waiting: [] as Item[], running: [] as Item[], agents: [] as Agent[], peers: [] as Peer[],
+  kv: {} as Record<string, string>, waiting: [] as Item[], waitingCount: 0, running: [] as Item[], agents: [] as Agent[], peers: [] as Peer[],
   relay: "", col: "delegated" as Col, cursor: { waiting: 0, delegated: 0, elsewhere: 0 } as Record<Col, number>,
-  reader: null as null | { title: string; lines: string[]; offset: number }, flash: "", flashBad: false, armed: "", scanned: 0,
+  reader: null as null | { title: string; lines: string[]; offset: number }, flash: "", flashBad: false, armed: "", armedAt: 0, scanned: 0,
 }
 
 async function findPane(pid: number) {
@@ -189,7 +196,7 @@ async function scan() {
 
   // Hub state + waiting items.
   const stateText = read(HUB!.state?.path)
-  const waiting: Item[] = [], running: Item[] = []
+  const waiting: Item[] = [], running: Item[] = [], yours: Item[] = []
   let ledgerText = stateText
   if (HUB!.state?.kind === "kv") {
     state.kv = kv(stateText)
@@ -205,10 +212,12 @@ async function scan() {
     ledgerText += "\n" + tasksText
     for (const t of pipeTasks(tasksText)) {
       if ((HUB!.tasks.waitingStatuses ?? ["waiting"]).includes(t.status)) waiting.push({ text: t.text.split(" Done when:")[0]!, meta: `${t.id} · ${t.owner}${t.due && t.due !== "-" ? " · due " + t.due : ""}`, source: "tasks" })
+      else if (HUB!.tasks.yourOwner && t.owner === HUB!.tasks.yourOwner && (HUB!.tasks.yourStatuses ?? ["open"]).includes(t.status)) yours.push({ text: t.text.split(" Done when:")[0]!, meta: `${t.id} · yours${t.due && t.due !== "-" ? " · due " + t.due : ""}`, source: "tasks" })
       else if ((HUB!.tasks.activeStatuses ?? ["doing"]).includes(t.status)) running.push({ text: t.text.split(" Done when:")[0]!, meta: `${t.id} · ${t.status} · ${t.owner}`, source: "tasks" })
     }
   }
-  state.waiting = waiting
+  state.waiting = [...waiting, ...yours.sort((a, b) => (b.meta ?? "").localeCompare(a.meta ?? ""))]
+  state.waitingCount = waiting.length
   state.running = running
 
   // Newest relay file's first line.
@@ -217,7 +226,9 @@ async function scan() {
     const pat = new RegExp("^" + (HUB!.relays.glob ?? "relay-*.md").replace(/\./g, "\\.").replace(/\*/g, ".*") + "$")
     const files = existsSync(dir) ? readdirSync(dir).filter((f) => pat.test(f)).sort() : []
     const last = files.at(-1)
-    state.relay = last ? `${last} · ${(read(join(dir, last)).match(/^status:\s*(.*)$/m)?.[1] ?? "").slice(0, 40)}` : ""
+    const live = state.kv.relay_file && state.kv.relay_file !== "none"
+    const today = last?.includes(new Date().toISOString().slice(0, 10))
+    state.relay = last && (live || today) ? `${last} · ${(read(join(dir, last)).match(/^status:\s*(.*)$/m)?.[1] ?? "").slice(0, 40)}` : ""
   }
 
   state.agents = hub ? delegated(findTranscript(hub.sessionId), ledgerText) : []
@@ -230,7 +241,7 @@ async function scan() {
     mkdirSync(STATE_DIR, { recursive: true })
     writeFileSync(SNAPSHOT_FILE, JSON.stringify({
       hub: HUB_KEY, at: new Date().toISOString(), context_pct: state.ctx.pct,
-      unseen_results: state.agents.filter((a) => a.finished && !a.seen && !a.inLedger).map((a) => ({ id: a.id, description: a.desc })),
+      unreported_results: state.agents.filter((a) => a.finished && !a.reported).map((a) => ({ id: a.id, description: a.desc })),
       running_agents: state.agents.filter((a) => !a.finished).map((a) => ({ id: a.id, description: a.desc })),
       peers_waiting: state.peers.filter((p) => p.status === "waiting").map((p) => ({ name: p.name, waiting_for: p.waitingFor })),
     }, null, 2))
@@ -246,9 +257,13 @@ async function send(key: string) {
   if (!c) return
   if (!state.pane) return say("hub's pane not found in Rex", true)
   if (state.rexState === "blocked") { await sh("rex", ["focus", "-s", state.paneSession, state.pane]); return say("hub is asking you something — jumped there", true) }
-  if (state.rexState === "working" && state.armed !== key) { state.armed = key; return say(`hub is busy — press ${key} again to queue "${c.send}"`, true) }
+  if (state.armed !== key || Date.now() - state.armedAt > 4000) {
+    state.armed = key; state.armedAt = Date.now()
+    return say(`press ${key} again to send "${c.send}"${state.rexState === "working" ? " (hub is busy — it will queue)" : ""}`, true)
+  }
   state.armed = ""
   await sh("rex", ["send", "-b", state.pane, c.send])
+  await new Promise((r) => setTimeout(r, 300))
   await sh("rex", ["send-key", "-b", state.pane, "Enter"])
   say(`sent "${c.send}" to the hub`)
 }
@@ -304,7 +319,7 @@ function view(frame: Frame) {
   const cron = tickJob.match(/\(([^)]+)\)/)?.[1] ?? (/^[\d,*/-]+\s/.test(tickJob) ? tickJob : "")
   const nt = cron ? nextTick(cron) : 0
   const bits = [
-    tickJob && tickJob !== "none" ? (nt ? `next tick ${Math.max(0, Math.round((nt - Date.now()) / 60000))}m` : `tick ${tickJob.slice(0, 24)}`) : "no tick running",
+    tickJob && tickJob !== "none" ? (nt ? `next tick ${Math.max(0, Math.round((nt - Date.now()) / 60000))}m` : (HUB!.tickEvery ? `tick on · every ${HUB!.tickEvery}m` : "tick on")) : "no tick running",
     state.kv.last_rollup ? `roll-up ${clock(state.kv.last_rollup) || state.kv.last_rollup}` : "",
     state.kv.quiet && state.kv.quiet !== "off" ? `quiet ${state.kv.quiet}` : "",
     state.kv.day ? state.kv.day : "",
@@ -317,15 +332,17 @@ function view(frame: Frame) {
 
   // Columns.
   const [cw, , cd, , ce] = split(main, "columns", [-3, 1, -4, 1, -3])
-  const unseen = state.agents.filter((a) => a.finished && !a.seen && !a.inLedger).length
-  column(frame, cw!, "waiting", `WAITING ON YOU · ${state.waiting.length}`, state.waiting.map((w) => ({ glyph: "◆", color: C.amber, title: w.text, sub: w.meta ?? w.source })), s)
-  column(frame, cd!, "delegated", `DELEGATED · ${state.agents.length}${unseen ? ` · ⚠ ${unseen} unread` : ""}`, state.agents.map((a) => {
-    const unread = a.finished && !a.seen && !a.inLedger
+  const hubBusy = state.rexState === "working" || state.hub?.status === "busy"
+  const lost = (a: Agent) => a.finished && !a.reported && !hubBusy
+  const unseen = state.agents.filter(lost).length
+  column(frame, cw!, "waiting", `WAITING ON YOU · ${state.waitingCount}${state.waiting.length > state.waitingCount ? ` + ${state.waiting.length - state.waitingCount} yours` : ""}`, state.waiting.map((w, i) => ({ glyph: i < state.waitingCount ? "◆" : "◇", color: i < state.waitingCount ? C.amber : C.sub, title: w.text, sub: w.meta ?? w.source })), s)
+  column(frame, cd!, "delegated", `DELEGATED · ${state.agents.length}${unseen ? ` · ⚠ ${unseen} not reported` : ""}`, state.agents.map((a) => {
+    const bad = lost(a), who = HUB!.label
     return {
-      glyph: !a.finished ? "●" : unread ? "⚠" : "✓",
-      color: !a.finished ? C.blue : unread ? C.amber : C.green,
+      glyph: !a.finished ? "●" : bad ? "⚠" : a.reported ? "✓" : "◐",
+      color: !a.finished ? C.blue : bad ? C.amber : a.seen ? C.faint : C.green,
       title: a.desc || a.id,
-      sub: `${a.type || "agent"} · ${a.launched ? ago(Date.parse(a.launched)) + " ago" : ""} · ${!a.finished ? "running" : a.inLedger ? "in ledger" : a.seen ? "read" : "finished — not read yet"}`,
+      sub: `${a.type || "agent"} · ${a.launched ? ago(Date.parse(a.launched)) + " ago" : ""} · ${!a.finished ? "running" : bad ? `done — ${who} never reported it` : !a.reported ? `done — ${who} is on it` : a.inLedger ? "in ledger" : `${who} reported it${a.seen ? " · you read it" : ""}`}`,
     }
   }), s)
   column(frame, ce!, "elsewhere", `ELSEWHERE · ${state.peers.length}`, [
