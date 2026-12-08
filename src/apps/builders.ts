@@ -198,7 +198,12 @@ async function scanRepo(repo: string, sessions: Map<string, any>, returns: Ret[]
   const packetCards: Card[] = await Promise.all(packets.map(async (p) => {
     const w = wts.find((x) => x.branch === p.branch) ?? wts.find((x) => p.worktree && x.path === p.worktree)
     const ret = returns.find((r) => r.packet === p.id) ?? returns.find((r) => r.branch === p.branch)
-    if (w) return { ...(await cardFor(w)), packet: p, ret, chief: sessionByName(p.chief) }
+    if (w) {
+      const c: Card = { ...(await cardFor(w)), packet: p, ret, chief: sessionByName(p.chief) }
+      // Merged into main while the worktree still exists: done, the worktree can go.
+      if (c.ahead === 0 && c.dirty === 0 && c.ret && (await ok("git", ["merge-base", "--is-ancestor", p.branch, main], repo))) { c.bucket = "merged"; c.reasons.push("merged into main · worktree can go") }
+      return c
+    }
     const exists = (await sh("git", ["rev-parse", "--verify", "-q", `refs/heads/${p.branch}`], repo)).trim()
     const merged = !!exists && (await ok("git", ["merge-base", "--is-ancestor", p.branch, main], repo))
     const pr = prs.get(p.branch)
@@ -230,7 +235,7 @@ async function scanRepo(repo: string, sessions: Map<string, any>, returns: Ret[]
 function triage(c: Card) {
   const r = c.reasons
   if (c.bucket === "notlaunched") { r.push(c.packet?.launch ? "ready to launch · l launches it" : "no worktree yet · paste its launch line"); return }
-  if (c.bucket === "merged") { r.push("merged · done"); return }
+  if (c.bucket === "merged") { if (!r.length) r.push("merged · done"); return }
   if (c.packet && c.ret && !handled.has(c.ret.file)) {
     if (c.session?.status === "waiting") r.push(`builder waiting for ${c.session.waitingFor ?? "you"}`)
     const n = c.ret.open.length + c.ret.decisions.length + c.ret.deviations.length
