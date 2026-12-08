@@ -27,7 +27,11 @@
         "activeStatuses": [
           "doing",
           "handed-off"
-        ]
+        ],
+        "doneStatuses": [
+          "done"
+        ],
+        "yourOwner": "me"
       },
       "relays": {
         "dir": "~/notes/hub",

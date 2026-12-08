@@ -18,8 +18,9 @@ export type HubConfig = {
   sessionMatch?: string
   /** Where the hub keeps state. `kind` picks the reader; see src/hubs.ts. */
   state?: { kind: "kv" | "markdown-ledger"; path: string }
-  /** Task list, optional. `pipe` = "- id | status | owner | area | due | added | text" lines. */
-  tasks?: { kind: "pipe"; path: string; waitingStatuses?: string[]; activeStatuses?: string[]; yourOwner?: string; yourStatuses?: string[] }
+  /** Task list, optional. `pipe` = "- id | status | owner | area | due | added | text" lines.
+   *  doneStatuses (default ["done"]): lines that show under DONE TODAY when their text mentions today's date. */
+  tasks?: { kind: "pipe"; path: string; waitingStatuses?: string[]; activeStatuses?: string[]; doneStatuses?: string[]; yourOwner?: string; yourStatuses?: string[] }
   tickEvery?: number
   /** Folder of relay files (newest is shown). */
   relays?: { dir: string; glob?: string }
