@@ -13,7 +13,7 @@ import { CLI, CONFIG_PATH, HOME } from "./config.ts"
 type KeySpec = { view: "agents" | "builders" | "context" | "hub"; open: "right" | "left" | "below" | "above" | "tab"; size?: number; args?: string[] }
 const DEFAULT_KEYS: Record<string, KeySpec> = {
   a: { view: "agents", open: "right", size: 35 },
-  b: { view: "builders", open: "tab" },
+  b: { view: "builders", open: "right", size: 50 },
   c: { view: "context", open: "right", size: 55 },
   m: { view: "hub", open: "right", size: 45 },
 }

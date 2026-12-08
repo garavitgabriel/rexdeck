@@ -11,7 +11,7 @@ export type Where = "right" | "below" | "left" | "above" | "tab"
 export type Place = { open: Where; size: number }
 export const CYCLE: Where[] = ["right", "below", "left", "above", "tab"]
 const DEFAULTS: Record<string, Place> = {
-  agents: { open: "right", size: 35 }, builders: { open: "tab", size: 50 }, context: { open: "right", size: 55 }, hub: { open: "right", size: 45 },
+  agents: { open: "right", size: 35 }, builders: { open: "right", size: 50 }, context: { open: "right", size: 55 }, hub: { open: "right", size: 45 },
 }
 const FILE = join(STATE_DIR, "places.json")
 // The ctrl+b keys run us from the Rex server, whose PATH may not include rex: find it once.
