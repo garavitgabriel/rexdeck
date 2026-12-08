@@ -36,14 +36,14 @@ const SILENT_H = Number(opt("--hours")[0] ?? CFG.silentHours)
 const RECENT_DAYS = Number(opt("--days")[0] ?? CFG.days)
 
 // ── data ─────────────────────────────────────────────────────────────────────────────────
-type Packet = { id: string; file: string; title: string; run: string; branch: string; worktree: string; chief: string; status: string; repo: string; launch: string }
+type Packet = { id: string; file: string; title: string; run: string; branch: string; worktree: string; chief: string; status: string; repo: string; launch: string; about: string }
 type Ret = { file: string; title: string; branch: string; packet: string; repo: string; at: number; open: string[]; decisions: string[]; deviations: string[] }
 type PR = { number: number; state: string; isDraft: boolean; reviewDecision: string; baseRefName: string; url: string; title: string; checks: "pass" | "fail" | "pending" | "none"; updatedAt: string }
 type Card = {
   bucket: "needs" | "ready" | "working" | "silent" | "cleanup" | "quiet" | "notlaunched" | "merged"
   packet?: Packet; chief?: { status: string; pid: number; sessionId: string; since?: number }
   repo: string; path: string; branch: string; ahead: number; dirty: number; lastCommit: number
-  session?: { pid: number; status: string; waitingFor?: string; since?: number }; pr?: PR; ret?: Ret; reasons: string[]
+  session?: Live; pr?: PR; ret?: Ret; reasons: string[]
 }
 
 const ok = (cmd: string, args: string[], cwd?: string) => new Promise<boolean>((res) => execFile(cmd, args, { cwd, timeout: 15000 }, (e) => res(!e)))
@@ -70,6 +70,33 @@ function section(body: string, heading: RegExp): string[] {
   if (!m) return []
   return m.split("\n").slice(1).map((l) => l.trim()).filter((l) => /^[-*\d]/.test(l) && !/^[-*]\s*(none|n\/a|—|-)\.?$/i.test(l))
     .map((l) => l.replace(/^[-*]\s*|\d+\.\s*/, "").replace(/\*\*/g, ""))
+}
+
+/** The raw lines under a "## Heading" (up to the next "## "), without the heading. */
+function sectionText(body: string, heading: RegExp): string[] {
+  const m = body.split(/^## /m).slice(1).find((s) => heading.test(s.split("\n")[0] ?? ""))
+  if (!m) return []
+  const lines = m.split("\n").slice(1)
+  while (lines.length && !lines.at(-1)!.trim()) lines.pop()
+  while (lines.length && !lines[0]!.trim()) lines.shift()
+  return lines
+}
+const plain = (t: string) => t.replace(/\*\*/g, "").replace(/`/g, "").replace(/\s+/g, " ").trim()
+function firstSentence(t: string): string {
+  const p = plain(t)
+  return p.match(/^.*?[.!?](?=\s|$)/)?.[0] ?? p
+}
+/** Top-level list items of a section ("- x" or "1. x"), with their indented continuation lines joined on. */
+function sectionItems(body: string, heading: RegExp, numbered: boolean): string[] {
+  const out: string[] = []
+  const start = numbered ? /^\d+\.\s+(.*)$/ : /^[-*]\s+(.*)$/
+  for (const l of sectionText(body, heading)) {
+    const m = l.match(start)
+    if (m) out.push(m[1]!)
+    else if (out.length && /^\s+\S/.test(l) && !(numbered && /^\s+[-*]\s/.test(l))) out[out.length - 1] += " " + l.trim()
+    else if (numbered && /^\s+[-*]\s/.test(l)) continue
+  }
+  return out
 }
 
 function loadReturns(): Ret[] {
@@ -115,6 +142,7 @@ async function loadPackets(): Promise<Packet[]> {
       out.push({
         id: get("packet") || basename(f, ".md"), file: f, title: raw.match(/^# (.*)$/m)?.[1] ?? basename(f, ".md"), run: get("run") || basename(dirname(f)),
         branch: get("branch"), worktree: wt ? resolve(repo || dir, expand(wt)) : "", chief: get("chief"), status: get("status"), repo: repo || dir, launch: get("launch"),
+        about: firstSentence(sectionText(raw, /^why\b/i).join(" ")),
       })
     }
   }
@@ -175,8 +203,9 @@ function loadVerdicts() {
   }
 }
 
-function liveSessions(): Map<string, { pid: number; status: string; waitingFor?: string }> {
-  const m = new Map<string, { pid: number; status: string; waitingFor?: string }>()
+type Live = { pid: number; status: string; waitingFor?: string; since?: number; name?: string }
+function liveSessions(): Map<string, Live> {
+  const m = new Map<string, Live>()
   const dir = join(HOME, ".claude/sessions")
   if (!existsSync(dir)) return m
   for (const f of readdirSync(dir)) {
@@ -186,7 +215,7 @@ function liveSessions(): Map<string, { pid: number; status: string; waitingFor?:
       try { process.kill(d.pid, 0) } catch { continue } // dead process
       let cwd = d.cwd
       try { cwd = realpathSync(cwd) } catch {}
-      m.set(cwd, { pid: d.pid, status: d.status ?? "idle", waitingFor: d.waitingFor, since: d.statusUpdatedAt ?? d.updatedAt })
+      m.set(cwd, { pid: d.pid, status: d.status ?? "idle", waitingFor: d.waitingFor, since: d.statusUpdatedAt ?? d.updatedAt, name: d.name })
     } catch {}
   }
   return m
@@ -321,7 +350,7 @@ const B: Record<string, { word: string; color: number; glyph: string }> = {
   merged: { word: "MERGED", color: 0x62c073, glyph: "✓" },
 }
 
-const state = { all: false, cards: [] as Card[], orphans: [] as Ret[], cursor: 0, offset: 0, loading: true, scanned: 0, repos: [] as string[], flash: "", hit: [] as { y: number; i: number }[] }
+const state = { all: false, cards: [] as Card[], orphans: [] as Ret[], cursor: 0, offset: 0, loading: true, scanned: 0, repos: [] as string[], flash: "", keys: false, hit: [] as { y: number; i: number }[] }
 
 async function scan() {
   const repos = await discoverRepos()
@@ -405,7 +434,8 @@ function view(frame: Frame) {
       const col = l.kind === "h" ? (/QUESTION/.test(l.t) ? 0xffb224 : /DECISION/.test(l.t) ? 0xffcf70 : C.accent) : l.kind === "meta" ? C.sub : C.text
       text(frame, main.x + 2, y, truncate(l.t, main.columns - 4), s(col, C.panel, { bold: l.kind === "h" }))
     })
-    text(frame, 1, foot.y, `↑↓ / space scroll  esc back   ${reader.offset + 1}/${reader.lines.length}`, s(C.faint))
+    const toggle = reader.raw ? (reader.mode === "overview" ? "r = raw file  " : "r = overview  ") : ""
+    text(frame, 1, foot.y, `↑↓ / space scroll  ${toggle}esc back   ${reader.offset + 1}/${reader.lines.length}`, s(C.faint))
     return
   }
 
@@ -476,17 +506,20 @@ function view(frame: Frame) {
       const mx = text(frame, d.x, y, " YOUR MOVE ", s(C.bg, mv.color, { bold: true })) + 1
       text(frame, mx, y++, truncate(mv.say, d.w - (mx - d.x)), s(mv.color, C.panel, { bold: true }))
       y++
-      if (c.packet) {
-        line("packet", `${c.packet.id} · run ${c.packet.run} · ${basename(c.packet.file)}`)
-        line("chief", c.packet.chief ? `${c.packet.chief} · ${c.chief ? c.chief.status : "not running"}` : "—", c.chief ? 0x62c073 : C.faint)
-        line("branch", c.branch, C.sub)
-      }
-      line("repo", c.repo)
-      line("path", c.path.replace(HOME, "~"), C.sub)
-      line("commits", `${c.ahead} ahead of main · ${c.dirty} uncommitted · last ${ago(c.lastCommit)}`)
-      line("session", c.session ? `claude pid ${c.session.pid} · ${c.session.status}` : "none running", c.session ? 0x52a8ff : C.faint)
-      line("PR", c.pr ? `#${c.pr.number} ${c.pr.state.toLowerCase()}${c.pr.isDraft ? " draft" : ""} · checks ${c.pr.checks} · review ${c.pr.reviewDecision?.toLowerCase() || "none"} · base ${c.pr.baseRefName}` : "none", c.pr ? C.text : C.faint)
-      line("return", c.ret ? `${basename(c.ret.file)} · ${ago(c.ret.at)}` : "none yet", c.ret ? C.text : C.faint)
+      if (c.packet?.about) line("About", c.packet.about)
+      line("Branch", c.branch, C.sub)
+      line("Repo", c.repo)
+      const sess = c.session
+      const builder = sess
+        ? `${sess.name || `claude pid ${sess.pid}`} · ${sess.status === "busy" ? "working" : sess.status}${sess.since ? " " + ago(sess.since).replace(" ago", "") : ""}`
+        : c.bucket === "notlaunched" ? "not started" : "closed"
+      line("Builder", builder, sess ? 0x52a8ff : C.faint)
+      const r = c.ret
+      const n = (k: number, w: string) => `${k} ${w}${k === 1 ? "" : "s"}`
+      line("Return", r ? `returned ${ago(r.at)} · ${n(r.open.length, "question")} · ${n(r.decisions.length, "decision")} · ${n(r.deviations.length, "deviation")} · e to read` : "none yet", r ? C.text : C.faint)
+      // Commits only when they need attention: uncommitted work, or commits with nobody reporting on them.
+      if (c.dirty || (c.ahead && !c.ret && !c.session)) line("Commits", `${c.ahead} ahead of main · ${c.dirty} uncommitted · last ${ago(c.lastCommit)}`, 0xffcf70)
+      if (c.pr) line("PR", `#${c.pr.number} ${c.pr.state.toLowerCase()}${c.pr.isDraft ? " draft" : ""} · checks ${c.pr.checks} · review ${c.pr.reviewDecision?.toLowerCase() || "none"} · base ${c.pr.baseRefName}`)
       list2("Open questions", c.ret?.open ?? [], 0xffb224)
       list2("Unilateral decisions", c.ret?.decisions ?? [], 0xffcf70)
       list2("Deviations", c.ret?.deviations ?? [], C.sub)
@@ -504,9 +537,56 @@ function view(frame: Frame) {
     }
   }
 
-  const help = "↑↓ select  ⏎ jump to builder  c chief  l launch  p read packet  e read return  a all  o PR  x handled  r rescan  q quit"
+  if (state.keys) {
+    // Key overlay: every key, one line each; any key closes it.
+    const box = { x: main.x + 2, y: main.y + 1, columns: Math.min(main.columns - 4, 72), rows: Math.min(main.rows - 2, KEYS.length + 4) }
+    paint(frame, box, s(C.text, C.sel))
+    text(frame, box.x + 2, box.y + 1, "KEYS", s(C.accent, C.sel, { bold: true }))
+    KEYS.forEach(([k, what], i) => {
+      if (box.y + 3 + i >= box.y + box.rows) return
+      text(frame, box.x + 2, box.y + 3 + i, k.padEnd(12), s(C.accent, C.sel, { bold: true }))
+      text(frame, box.x + 14, box.y + 3 + i, truncate(what, box.columns - 16), s(C.text, C.sel))
+    })
+    text(frame, 1, foot.y, "any key closes", s(C.faint))
+    return
+  }
+  const help = footerKeys(all[state.cursor])
   text(frame, 1, foot.y, help, s(C.faint))
   if (state.flash) text(frame, Math.max(help.length + 3, W - state.flash.length - 1), foot.y, truncate(state.flash, W - help.length - 4), s(C.accent, C.bg, { bold: true }))
+}
+
+const KEYS: [string, string][] = [
+  ["↑↓ / click", "select a card"],
+  ["⏎", "jump to the builder's pane"],
+  ["c", "jump to the chief's pane"],
+  ["l", "launch the packet in a new tab (press twice)"],
+  ["p", "packet overview (r inside it shows the raw file)"],
+  ["e", "read the return"],
+  ["x", "mark the return handled (again to reopen)"],
+  ["o", "open the PR"],
+  ["a", "clean-up view: every worktree on the machine"],
+  ["r", "refresh now (the board refreshes every 30 s anyway)"],
+  ["q", "close this board"],
+]
+
+/** Only the keys that make sense for the selected card, always ending with "? keys". */
+function footerKeys(it?: Item): string {
+  const k: string[] = []
+  if (it?.kind === "ret") k.push("e return", "x handled")
+  else if (it?.kind === "card") {
+    const c = it.card
+    if (c.bucket === "notlaunched") { if (c.packet?.launch) k.push("l launch"); if (c.packet) k.push("p packet") }
+    else if (c.bucket === "merged") { if (c.packet) k.push("p packet"); if (c.ret) k.push("e return") }
+    else {
+      if (c.ret) k.push("e return", "x handled")
+      if (c.session) k.push("⏎ builder")
+      if (c.pr) k.push("o PR")
+      if (c.packet && !c.ret) k.push("p packet")
+    }
+  }
+  if (state.all) k.push("a leave clean-up view")
+  k.push("? keys")
+  return k.join(" · ")
 }
 
 async function act(kind: "jump" | "pr" | "ret") {
@@ -542,7 +622,7 @@ async function act(kind: "jump" | "pr" | "ret") {
 function flash(m: string) { state.flash = m; app.redraw() }
 
 // In-board reader for packet and return files (esc closes).
-let reader: null | { title: string; lines: RLine[]; offset: number } = null
+let reader: null | { title: string; lines: RLine[]; offset: number; mode?: "overview" | "raw"; raw?: RLine[]; overview?: RLine[] } = null
 type RLine = { t: string; kind: "h" | "meta" | "bullet" | "text" | "blank" | "rule" }
 function wrapWords(t: string, w: number, indent = ""): string[] {
   const out: string[] = []
@@ -553,8 +633,40 @@ function wrapWords(t: string, w: number, indent = ""): string[] {
   if (line) out.push(line)
   return out.length ? out : [""]
 }
+const readerWidth = () => Math.max(40, Math.min(110, (process.stdout.columns ?? 100) - 6))
+
+/** p: a packet overview built from the packet's own sections (no AI). Falls back to the raw reader when the sections are missing. */
+function openPacket(file: string) {
+  const raw = readFileSync(file, "utf8")
+  const W = readerWidth()
+  const why = sectionText(raw, /^why\b/i)
+  const build = sectionItems(raw, /^what to build/i, true)
+  const files = sectionText(raw, /^files\b/i)
+  const done = sectionItems(raw, /^done when/i, false)
+  openReader(file)
+  if (!why.length && !build.length && !done.length) return
+  const lines: RLine[] = []
+  const title = raw.match(/^# (.*)$/m)?.[1] ?? basename(file, ".md")
+  for (const l of wrapWords(plain(title), W)) lines.push({ t: l, kind: "h" })
+  const head = (t: string) => { lines.push({ t: "", kind: "blank" }); lines.push({ t, kind: "h" }) }
+  const bullets = (rows: string[]) => { for (const r of rows) wrapWords(plain(r), W - 4, "    ").forEach((x, k) => lines.push({ t: (k ? "" : "  • ") + x, kind: "bullet" })) }
+  if (why.length) {
+    head("WHY")
+    const para = why.join("\n").split(/\n\s*\n/)[0]!
+    for (const l of wrapWords(plain(para), W)) lines.push({ t: l, kind: "text" })
+  }
+  if (build.length) { head("WHAT IT BUILDS"); bullets(build.map((b) => b.match(/^\*\*(.+?)\*\*/)?.[1]?.replace(/[:.]\s*$/, "") ?? firstSentence(b))) }
+  if (files.length) { head("FILES IT MAY TOUCH"); for (const l of wrapWords(plain(files.join(" ")), W)) lines.push({ t: l, kind: "text" }) }
+  if (done.length) { head("HOW IT'S CHECKED"); bullets(done) }
+  lines.push({ t: "", kind: "blank" })
+  lines.push({ t: "r = raw file", kind: "meta" })
+  const r = reader!
+  reader = { title: basename(file), lines, offset: 0, mode: "overview", overview: lines, raw: r.lines }
+  app.redraw()
+}
+
 function openReader(file: string) {
-  const W = Math.max(40, Math.min(110, (process.stdout.columns ?? 100) - 6))
+  const W = readerWidth()
   const raw = readFileSync(file, "utf8")
   const fm = raw.match(/^---\n([\s\S]*?)\n---\n?/)
   const lines: RLine[] = []
@@ -621,10 +733,16 @@ const app = runApp({
     if (reader) {
       const r = reader
       if (matchesShortcut(key, "escape") || key.text === "q" || key.text === "p" || key.text === "e") reader = null
+      else if (key.text === "r" && r.raw && r.overview) { r.mode = r.mode === "overview" ? "raw" : "overview"; r.lines = r.mode === "raw" ? r.raw : r.overview; r.offset = 0 }
       else if (matchesShortcut(key, "down") || key.text === "j" || (key.name === "mouse" && key.mouse?.action === "scroll-down")) r.offset = Math.min(Math.max(0, r.lines.length - 5), r.offset + (key.name === "mouse" ? 3 : 1))
       else if (matchesShortcut(key, "up") || key.text === "k" || (key.name === "mouse" && key.mouse?.action === "scroll-up")) r.offset = Math.max(0, r.offset - (key.name === "mouse" ? 3 : 1))
       else if (key.text === " ") r.offset = Math.min(Math.max(0, r.lines.length - 5), r.offset + 20)
       else return false
+      return true
+    }
+    if (state.keys) {
+      if (key.name === "mouse" && key.mouse?.action !== "press") return false
+      state.keys = false
       return true
     }
     const n = items().length
@@ -643,7 +761,8 @@ const app = runApp({
     else if (matchesShortcut(key, "down") || key.text === "j") state.cursor = Math.min(n - 1, state.cursor + 1)
     else if (matchesShortcut(key, "enter")) void act("jump")
     else if (key.text === "o") void act("pr")
-    else if (key.text === "p") { const c = items()[state.cursor]; if (c?.kind === "card" && c.card.packet) openReader(c.card.packet.file); else flash("not a packet") }
+    else if (key.text === "p") { const c = items()[state.cursor]; if (c?.kind === "card" && c.card.packet) openPacket(c.card.packet.file); else flash("not a packet") }
+    else if (key.text === "?") state.keys = true
     else if (key.text === "l") void launch()
     else if (key.text === "c") void jumpChief()
     else if (key.text === "e") void act("ret")
@@ -654,7 +773,7 @@ const app = runApp({
       else flash("no return on this card")
     }
     else if (key.text === "r") { state.loading = true; void scan() }
-    else if (key.text === "a") { state.all = !state.all; state.cursor = 0; flash(state.all ? "showing every worktree" : "showing packets only") }
+    else if (key.text === "a") { state.all = !state.all; state.cursor = 0; flash(state.all ? "clean-up view: every worktree on the machine" : "packets only") }
     else if (key.text === "q") app.exit(0)
     else return false
     return true
