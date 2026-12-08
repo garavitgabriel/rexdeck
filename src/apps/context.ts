@@ -14,6 +14,7 @@ const hex = (n?: number) => (n === undefined ? undefined : (`#${n.toString(16).p
 const HOME = homedir()
 let arg = process.argv[2]
 // A Rex block id (from the ctrl+b c binding): resolve the Claude process running in that pane.
+let PANE = arg?.startsWith("block:") ? arg : ""
 if (arg?.startsWith("block:")) {
   try {
     const { execFileSync } = await import("node:child_process")
@@ -53,7 +54,8 @@ function findTranscript(): { path: string; name: string } {
 type Turn = { n: number; ctx: number; out: number; at: string; tools: string[]; side?: boolean }
 type Event = { turn: number; text: string; delta: number; kind: "big" | "compact" | "user" }
 const model = { sid: "", realPct: -1, name: "", title: "", window: 200_000, turns: [] as Turn[], byTool: new Map<string, { tokens: number; calls: number }>(),
-  biggest: [] as { turn: number; label: string; tokens: number }[], events: [] as Event[], userTok: 0, outTok: 0, baseline: 0, size: 0, err: "" }
+  biggest: [] as { turn: number; label: string; tokens: number }[], events: [] as Event[], userTok: 0, outTok: 0, baseline: 0, size: 0, err: "", userAt: [] as number[], tips: [] as Tip[], room: -1 }
+type Tip = { say: string; nudge?: string }
 
 const est = (s: string) => Math.round(s.length / 4)
 const short = (h: string) => (h.startsWith("~") || h.startsWith("/") ? basename(h) : h).replace(/\s+/g, " ")
@@ -70,6 +72,7 @@ function load(path: string) {
   const biggest: typeof model.biggest = []
   const events: Event[] = []
   let userTok = 0, outTok = 0, pendingTools: string[] = []
+  const userAt: number[] = [], reads = new Map<string, { tokens: number; calls: number }>()
   for (const line of readFileSync(path, "utf8").split("\n")) {
     if (!line) continue
     let o: any
@@ -112,9 +115,11 @@ function load(path: string) {
           agg.tokens += t; agg.calls++
           byTool.set(key, agg)
           biggest.push({ turn: turns.length, label: `${tool.name.replace(/^mcp__/, "")}${tool.hint ? " " + short(tool.hint).slice(0, 60) : ""}`, tokens: t })
+          if (tool.name === "Read" && tool.hint) { const r = reads.get(tool.hint) ?? { tokens: 0, calls: 0 }; r.tokens += t; r.calls++; reads.set(tool.hint, r) }
           if (t > 4000) events.push({ turn: turns.length, text: `${tool.name.replace(/^mcp__/, "")} ${tool.hint ? short(tool.hint).slice(0, 40) : ""}`, delta: t, kind: "big" })
         } else if (c.type === "text" && !o.isMeta && typeof c.text === "string" && !c.text.startsWith("<")) {
           userTok += est(c.text)
+          if (!c.text.includes("<system-reminder>")) userAt.push(turns.length)
           if (est(c.text) > 1500) events.push({ turn: turns.length, text: "long user message / paste", delta: est(c.text), kind: "user" })
         }
       }
@@ -122,7 +127,16 @@ function load(path: string) {
   }
   const peak = Math.max(0, ...turns.filter((t) => !t.side).map((t) => t.ctx))
   model.window = /\[1m\]|1m/i.test(model.name) || peak > 200_000 ? 1_000_000 : 200_000
-  Object.assign(model, { turns, byTool, events, userTok, outTok, baseline: turns[0]?.ctx ?? 0, biggest: biggest.sort((a, b) => b.tokens - a.tokens).slice(0, 12) })
+  // Tips: what is actually eating the context, each with something to do about it.
+  const tips: Tip[] = []
+  for (const [f, r] of [...reads.entries()].filter(([, r]) => r.calls >= 2 && r.tokens > 8000).sort((a, b) => b[1].tokens - a[1].tokens).slice(0, 1))
+    tips.push({ say: `${short(f)} was read ${r.calls}× (${fmt(r.tokens)}) — search it or read a range instead`, nudge: `Context tip: you've read ${short(f)} ${r.calls} times (~${fmt(r.tokens)} tokens). From now on grep it or read only the lines you need.` })
+  const huge = biggest.filter((b) => b.tokens > 12000 && !b.label.startsWith("Read")).sort((a, b) => b.tokens - a.tokens)[0]
+  if (huge) tips.push({ say: `one result of ${fmt(huge.tokens)} at call ${huge.turn}: ${huge.label.slice(0, 50)} — trim output or hand it to a subagent`, nudge: `Context tip: one tool result (${huge.label.slice(0, 60)}) cost ~${fmt(huge.tokens)} tokens. Pipe long output through head/grep, or hand big reads to a subagent and keep only its summary.` })
+  const mcp = [...byTool.entries()].filter(([k, v]) => k.startsWith("mcp:") && v.tokens > 15000).sort((a, b) => b[1].tokens - a[1].tokens)[0]
+  if (mcp) tips.push({ say: `${mcp[0].trim()} results total ${fmt(mcp[1].tokens)} over ${mcp[1].calls} calls — delegate those lookups`, nudge: `Context tip: ${mcp[0].trim()} results have cost ~${fmt(mcp[1].tokens)} tokens. Send further lookups like these to a subagent and keep only what it reports.` })
+  if ((turns[0]?.ctx ?? 0) > 40000) tips.push({ say: `${fmt(turns[0]!.ctx)} is spent before your first message (system prompt, tools, memory) — trim MCP servers or CLAUDE.md` })
+  Object.assign(model, { userAt, tips, turns, byTool, events, userTok, outTok, baseline: turns[0]?.ctx ?? 0, biggest: biggest.sort((a, b) => b.tokens - a.tokens).slice(0, 12) })
   return true
 }
 
@@ -147,25 +161,23 @@ function view(frame: Frame) {
   const ctx = last?.ctx ?? 0
   if (model.realPct > 0 && ctx) model.window = [200_000, 1_000_000].sort((a, b) => Math.abs((ctx / a) * 100 - model.realPct) - Math.abs((ctx / b) * 100 - model.realPct))[0]!
   const pct = model.realPct >= 0 ? model.realPct / 100 : ctx / model.window
-  const [head, stats, gauge, , main, foot] = split(frame.rect, "rows", [1, 2, 2, 1, -1, 1])
+  const nTips = Math.min(3, model.tips.length)
+  const [head, verdictR, tipsR, gauge, , main, foot] = split(frame.rect, "rows", [1, 1, nTips || 1, 2, 1, -1, 1])
 
   let x = text(frame, 1, head.y, " CONTEXT ", s(C.bg, C.teal, { bold: true })) + 1
   x = text(frame, x, head.y, truncate(model.title || "claude code session", Math.max(10, W - x - 30)), s(C.text, C.bg, { bold: true })) + 2
-  text(frame, Math.max(x, W - model.name.length - 2), head.y, model.name, s(C.faint))
 
-  // Stats row.
-  const cells: [string, string, number][] = [
-    ["IN CONTEXT", `${fmt(ctx)} / ${fmt(model.window)}`, C.text],
-    [model.realPct >= 0 ? "USED (status line)" : "USED (est.)", `${(pct * 100).toFixed(1)}%`, pct > 0.8 ? C.red : pct > 0.6 ? C.amber : C.green],
-    ["API CALLS", `${turns.length}`, C.text],
-    ["OUTPUT", fmt(model.outTok), C.text],
-    ["BASELINE", fmt(model.baseline), C.sub],
-  ]
-  const cw = Math.floor((W - 2) / cells.length)
-  cells.forEach(([k, v, col], i) => {
-    text(frame, 1 + i * cw, stats.y, k, s(C.faint))
-    text(frame, 1 + i * cw, stats.y + 1, v, s(col, C.bg, { bold: true }))
+  // Verdict: how many more of your messages fit before the line, at the recent rate.
+  const v = verdict(ctx, pct)
+  let vx = text(frame, 1, verdictR.y, ` ${v.word} `, s(C.bg, v.color, { bold: true })) + 1
+  text(frame, vx, verdictR.y, truncate(v.line, W - vx - 2), s(v.color, C.bg, { bold: true }))
+  if (!nTips) text(frame, 3, tipsR.y, "nothing unusual is eating context", s(C.faint))
+  model.tips.slice(0, nTips).forEach((t, i) => {
+    let tx = text(frame, 3, tipsR.y + i, `${i + 1}`, s(C.amber, C.bg, { bold: true })) + 1
+    text(frame, tx, tipsR.y + i, truncate(t.say, W - tx - 2), s(C.sub))
   })
+  const stat = `${fmt(ctx)} / ${fmt(model.window)} · ${(pct * 100).toFixed(0)}% used · ${turns.length} calls · ${model.userAt.length} of your messages`
+  text(frame, Math.max(x + 2, W - stat.length - 1), head.y, stat, s(C.faint))
 
   // Gauge: baseline | tool results | conversation, scaled to the window.
   const gw = W - 2
@@ -243,7 +255,44 @@ function view(frame: Frame) {
     if (e.delta) text(frame, r.x + r.columns - 8, y, `${e.delta > 0 ? "+" : "−"}${fmt(Math.abs(e.delta))}`.padStart(7), s(col, C.panel))
   })
 
-  text(frame, 1, foot.y, model.err ? `⚠ ${model.err}` : "live — rereads the transcript every 2s · numbers marked est. are chars÷4 · q quits", s(model.err ? C.red : C.faint))
+  const keysHelp = PANE ? `1-${Math.max(1, nTips)} send that tip to the session · c compact · q quit` : "q quit · open with ctrl+b c to get action keys"
+  text(frame, 1, foot.y, model.err ? `⚠ ${model.err}` : truncate(keysHelp + " · est. = chars÷4", W - 2), s(model.err ? C.red : C.faint))
+  if (flash.text) text(frame, Math.max(1, W - flash.text.length - 2), foot.y, flash.text, s(flash.bad ? C.amber : C.teal, C.bg, { bold: true }))
+}
+
+const LINE = Number(process.env.REXDECK_CTX_LINE ?? 60) // % where you should relay/compact (a common relay point)
+function verdict(ctx: number, pct: number) {
+  const P = pct * 100
+  // Growth per message of yours, over your last 5 messages (since the last compaction).
+  const ua = model.userAt.filter((i) => i > 0 && i <= model.turns.length)
+  const k = Math.min(5, ua.length - 1)
+  let per = 0
+  if (k >= 1) {
+    const from = model.turns[ua[ua.length - 1 - k]! - 1]?.ctx ?? 0
+    per = Math.max(0, (ctx - from) / k)
+  }
+  const perPct = (per / model.window) * 100
+  if (P >= 90) return { word: "NOW", color: C.red, line: `${P.toFixed(0)}% — auto-compact is close. Relay or compact now (c), or it will compact on its own and lose detail.` }
+  if (P >= LINE) return { word: "RELAY", color: C.amber, line: `${P.toFixed(0)}% — past the ${LINE}% line. Finish this step, then relay to a fresh session or compact (c).` }
+  if (perPct <= 0.2) return { word: "FINE", color: C.green, line: `${P.toFixed(0)}% used and barely growing — plenty of room.` }
+  const left = Math.floor((LINE - P) / perPct)
+  const col = left <= 3 ? C.amber : C.green
+  return { word: left <= 3 ? "SOON" : "FINE", color: col, line: `${P.toFixed(0)}% used · about ${left} more of your messages before the ${LINE}% line (each adds ~${fmt(per)}, ${perPct.toFixed(1)}%)` }
+}
+
+const flash = { text: "", bad: false, armed: "", at: 0 }
+function say(t: string, bad = false) { flash.text = t; flash.bad = bad; app.redraw() }
+async function act(key: string, text: string, label: string) {
+  if (!PANE) return say("open this with ctrl+b c to send to the session", true)
+  if (flash.armed !== key || Date.now() - flash.at > 4000) { flash.armed = key; flash.at = Date.now(); return say(`press ${key} again to ${label}`, true) }
+  flash.armed = ""
+  const { execFileSync } = await import("node:child_process")
+  try {
+    execFileSync("rex", ["send", "-b", PANE, text])
+    await new Promise((r) => setTimeout(r, 300))
+    execFileSync("rex", ["send-key", "-b", PANE, "Enter"])
+    say(`sent: ${label}`)
+  } catch { say("couldn't reach the session's pane", true) }
 }
 
 const src = findTranscript()
@@ -258,6 +307,9 @@ const app = runApp({
   view,
   keys: (key) => {
     if (key.text === "q") { app.exit(0); return true }
+    if (key.text === "c") { void act("c", "/compact", "compact the session"); return true }
+    const n = Number(key.text)
+    if (n >= 1 && n <= 3 && model.tips[n - 1]?.nudge) { void act(key.text!, model.tips[n - 1]!.nudge!, `send tip ${n} to the session`); return true }
     return false
   },
 })

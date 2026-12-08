@@ -6,7 +6,7 @@
 // Jump errors are shown in the footer and appended to board.log beside this file.
 
 import { execFile } from "node:child_process"
-import { appendFileSync, mkdirSync, readFileSync } from "node:fs"
+import { appendFileSync, mkdirSync, readdirSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { basename, dirname, join } from "node:path"
 import { matchesShortcut, runApp, split, text, paint, truncate, type Frame } from "tui"
@@ -25,7 +25,28 @@ type Pane = {
   block_id: string; active_window: boolean; focused: boolean
   title?: { title?: string }; status?: { records?: StatusRecord[] | Record<string, never> }
 }
-type Row = { pane: Pane; rec?: StatusRecord; state: string; title: string; app: string; project: string; ctx: number; stale: boolean }
+type Row = { pane: Pane; rec?: StatusRecord; state: string; title: string; app: string; project: string; ctx: number; stale: boolean; color?: number }
+
+// Claude Code's /color choice is saved in the transcript as "agentColor". Cached; re-read every 30 s.
+const SESSION_COLORS: Record<string, number> = { red: 0xff6b6b, blue: 0x5fa8ff, green: 0x5fd38d, yellow: 0xf5d061, purple: 0xb48cff, orange: 0xff9f43, pink: 0xff7eb6, cyan: 0x4dd8e6 }
+const colorCache = new Map<string, { at: number; color?: number }>()
+function sessionColor(sessionId: string): number | undefined {
+  const hit = colorCache.get(sessionId)
+  if (hit && Date.now() - hit.at < 30_000) return hit.color
+  let color: number | undefined
+  try {
+    const root = join(homedir(), ".claude/projects")
+    for (const d of readdirSync(root)) {
+      let t = ""
+      try { t = readFileSync(join(root, d, `${sessionId}.jsonl`), "utf8") } catch { continue }
+      const all = [...t.matchAll(/"agentColor":"(\w+)"/g)]
+      color = SESSION_COLORS[all.at(-1)?.[1] ?? ""]
+      break
+    }
+  } catch {}
+  colorCache.set(sessionId, { at: Date.now(), color })
+  return color
+}
 
 // Palette: dark surfaces, one accent per meaning.
 const C = {
@@ -114,7 +135,8 @@ function toRow(pane: Pane): Row {
     ctx = Number(v[1]) // v[0] = room left before auto-compact, v[1] = % of the window used, v[2] = epoch
     stale = Date.now() / 1000 - Number(v[2]) > 1800 // the status line hasn't redrawn in 30 min
   } catch {}
-  return { pane, rec, state: rec ? (STATE[rec.state ?? ""] ? rec.state! : "idle") : "shell", title, app, project, ctx, stale }
+  const color = cs.sessionId ? sessionColor(cs.sessionId) : undefined
+  return { pane, rec, state: rec ? (STATE[rec.state ?? ""] ? rec.state! : "idle") : "shell", title, app, project, ctx, stale, color }
 }
 
 function byUrgency(a: Row, b: Row) {
@@ -214,7 +236,8 @@ function view(frame: Frame) {
     const chip = ` ${pulse} ${st.word} `
     let cx = text(frame, 3, y, chip, s(r.state === "blocked" ? C.bg : st.color, r.state === "blocked" ? st.color : bg, { bold: true })) + 1
     const age = ago(r.rec?.updated_at)
-    text(frame, cx, y, truncate(r.title, Math.max(4, W - cx - age.length - 27)), s(C.text, bg, { bold: true }))
+    if (r.color) cx = text(frame, cx, y, "● ", s(r.color, bg, { bold: true }))
+    text(frame, cx, y, truncate(r.title, Math.max(4, W - cx - age.length - 27)), s(r.color ?? C.text, bg, { bold: true }))
     text(frame, W - age.length - 3, y, age, s(C.faint, bg))
     if (r.ctx >= 0) {
       // ctx gauge: 10 cells, amber from 60%, red from 75% (common relay points)

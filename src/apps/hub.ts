@@ -29,8 +29,8 @@ const SNAPSHOT_FILE = join(STATE_DIR, `hub-${HUB_KEY}.json`)
 // ── readers ──────────────────────────────────────────────────────────────────────────────
 type Item = { text: string; meta?: string; source: string }
 type Agent = { id: string; desc: string; type: string; launched: string; finished: boolean; notified: boolean; reported: boolean; seen: boolean; inLedger: boolean; result: string }
-type Peer = { name: string; status: string; waitingFor?: string; ctx: number; pid: number }
-type Session = { pid: number; sessionId: string; name: string; cwd: string; status: string; waitingFor?: string }
+type Peer = { name: string; status: string; waitingFor?: string; ctx: number; pid: number; since: number }
+type Session = { pid: number; sessionId: string; name: string; cwd: string; status: string; waitingFor?: string; since: number }
 
 const sh = (cmd: string, args: string[]) => new Promise<string>((res) => execFile(cmd, args, { timeout: 8000, maxBuffer: 8 << 20 }, (e, out) => res(e ? "" : out)))
 const read = (p?: string) => { try { return p ? readFileSync(expand(p), "utf8") : "" } catch { return "" } }
@@ -44,7 +44,7 @@ function liveSessions(): Session[] {
     try {
       const d = JSON.parse(readFileSync(join(dir, f), "utf8"))
       try { process.kill(d.pid, 0) } catch { continue }
-      out.push({ pid: d.pid, sessionId: d.sessionId, name: d.name ?? "", cwd: d.cwd ?? "", status: d.status ?? "idle", waitingFor: d.waitingFor })
+      out.push({ pid: d.pid, sessionId: d.sessionId, name: d.name ?? "", cwd: d.cwd ?? "", status: d.status ?? "idle", waitingFor: d.waitingFor, since: d.statusUpdatedAt ?? d.updatedAt ?? 0 })
     } catch {}
   }
   return out
@@ -232,9 +232,10 @@ async function scan() {
   }
 
   state.agents = hub ? delegated(findTranscript(hub.sessionId), ledgerText) : []
-  state.peers = sessions.filter((s) => s.pid !== hub?.pid).map((s) => ({ name: s.name || basename(s.cwd), status: s.status, waitingFor: s.waitingFor, ctx: ctxOf(s.sessionId).pct, pid: s.pid }))
-    .sort((a, b) => Number(b.status === "waiting") - Number(a.status === "waiting") || Number(b.status === "busy") - Number(a.status === "busy"))
+  state.peers = sessions.filter((s) => s.pid !== hub?.pid).map((s) => ({ name: s.name || basename(s.cwd), status: s.status, waitingFor: s.waitingFor, ctx: ctxOf(s.sessionId).pct, pid: s.pid, since: s.since }))
+    .sort((a, b) => Number(b.status === "waiting") - Number(a.status === "waiting") || Number(b.status === "busy") - Number(a.status === "busy") || (a.status === "waiting" ? a.since - b.since : b.since - a.since))
   state.scanned = Date.now()
+  alertNew()
 
   // Snapshot for the hub itself to read on its tick.
   try {
@@ -247,6 +248,21 @@ async function scan() {
     }, null, 2))
   } catch {}
   app.redraw()
+}
+
+// ── alerts: a bell + desktop notification (OSC 9) the first time something needs you ─────
+const alerted = new Set<string>()
+let firstScan = true
+function alertNew() {
+  const now: [string, string][] = []
+  const busy = state.rexState === "working" || state.hub?.status === "busy"
+  for (const a of state.agents) if (a.finished && !a.reported && !busy) now.push([`agent:${a.id}`, `${HUB!.label} never reported: ${a.desc}`])
+  for (const p of state.peers) if (p.status === "waiting") now.push([`peer:${p.pid}:${p.since}`, `${p.name} is waiting for ${p.waitingFor ?? "you"}`])
+  if (state.rexState === "blocked") now.push([`hub:${state.hub?.pid}:blocked`, `${HUB!.label} is asking you something`])
+  const fresh = now.filter(([k]) => !alerted.has(k))
+  for (const [k] of now) alerted.add(k)
+  if (firstScan) { firstScan = false; return }
+  if (fresh.length) process.stdout.write(`\x07\x1b]9;rexdeck: ${fresh[0]![1].replace(/[\x00-\x1f]/g, " ").slice(0, 120)}\x07`)
 }
 
 // ── controls ─────────────────────────────────────────────────────────────────────────────
@@ -296,7 +312,7 @@ function view(frame: Frame) {
   const W = frame.rect.columns
   const s = (fg: number, bg: number = C.bg, extra: object = {}) => frame.styles.style({ fg: hex(fg), bg: hex(bg), ...extra })
   paint(frame, frame.rect, s(C.text))
-  const [strip1, strip2, rule, main, foot] = split(frame.rect, "rows", [1, 1, 1, -1, 1])
+  const [strip1, strip2, rule, main, detail, foot] = split(frame.rect, "rows", [1, 1, 1, -1, 1, 1])
 
   // Strip 1: hub name, state, context vs relay line.
   let x = text(frame, 1, strip1.y, ` ${HUB!.label.toUpperCase()} `, s(C.bg, C.teal, { bold: true })) + 1
@@ -330,8 +346,21 @@ function view(frame: Frame) {
 
   if (state.reader) return drawReader(frame, main, foot, s)
 
-  // Columns.
-  const [cw, , cd, , ce] = split(main, "columns", [-3, 1, -4, 1, -3])
+  // Columns; in a narrow pane, one column at a time with a tab bar (tab / ←→ to switch).
+  const narrow = W < 110
+  let cw: any, cd: any, ce: any
+  if (narrow) {
+    const [bar, body] = split(main, "rows", [1, -1])
+    const off = { x: -999, y: 0, columns: 0, rows: 0 }
+    cw = cd = ce = off
+    if (state.col === "waiting") cw = body; else if (state.col === "delegated") cd = body; else ce = body
+    let bx = 1
+    for (const c of COLS) {
+      const n = c === "waiting" ? state.waiting.length : c === "delegated" ? state.agents.length : state.running.length + state.peers.length
+      const lab = ` ${c === "waiting" ? "WAITING" : c === "delegated" ? "DELEGATED" : "ELSEWHERE"} ${n} `
+      bx = text(frame, bx, bar!.y, lab, s(c === state.col ? C.bg : C.sub, c === state.col ? C.accent : C.bg, { bold: c === state.col })) + 1
+    }
+  } else [cw, , cd, , ce] = split(main, "columns", [-3, 1, -4, 1, -3])
   const hubBusy = state.rexState === "working" || state.hub?.status === "busy"
   const lost = (a: Agent) => a.finished && !a.reported && !hubBusy
   const unseen = state.agents.filter(lost).length
@@ -350,10 +379,15 @@ function view(frame: Frame) {
     ...state.peers.map((p) => ({
       glyph: p.status === "waiting" ? "◆" : p.status === "busy" ? "●" : "○",
       color: p.status === "waiting" ? C.amber : p.status === "busy" ? C.blue : C.faint,
-      title: p.name, sub: `${p.status === "waiting" ? "waiting for " + (p.waitingFor ?? "you") : p.status}${p.ctx >= 0 ? ` · ctx ${Math.round(p.ctx)}%` : ""}`,
+      title: p.name, sub: `${p.status === "waiting" ? "waiting for " + (p.waitingFor ?? "you") : p.status}${p.since ? " " + ago(p.since) : ""}${p.ctx >= 0 ? ` · ctx ${Math.round(p.ctx)}%` : ""}`,
     })),
   ], s)
 
+  if (detailRow) {
+    const dx = text(frame, 1, detail.y, detailRow.glyph + " ", s(detailRow.color, C.bg, { bold: true }))
+    text(frame, dx, detail.y, truncate(`${detailRow.title}  —  ${detailRow.sub}`, W - dx - 1), s(C.sub))
+  }
+  detailRow = undefined
   const keys = Object.entries(HUB!.commands ?? {}).map(([k, c]) => `${k} ${c.label}`).join("  ")
   const help = `tab column  ↑↓ move  ⏎ open  x read/unread  h jump to hub  ${keys}  Q quit`
   text(frame, 1, foot.y, truncate(help, W - 2), s(C.faint))
@@ -361,8 +395,11 @@ function view(frame: Frame) {
 }
 
 type Row = { glyph: string; color: number; title: string; sub: string }
+let detailRow: Row | undefined
 function column(frame: Frame, r: { x: number; y: number; columns: number; rows: number }, col: Col, title: string, rows: Row[], s: (fg: number, bg?: number, e?: object) => number) {
   const active = state.col === col
+  if (active) detailRow = rows[state.cursor[col]]
+  if (r.x < 0) return
   paint(frame, r, s(C.text, C.panel))
   text(frame, r.x + 1, r.y, truncate(title, r.columns - 2), s(active ? C.accent : C.faint, C.panel, { bold: true }))
   const per = 3, fit = Math.max(1, Math.floor((r.rows - 1) / per))
