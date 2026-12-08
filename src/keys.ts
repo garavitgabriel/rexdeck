@@ -31,7 +31,7 @@ end
 rex.action{ name = "rexdeck_agents", title = "rexdeck: agents board", run = function(ctx) open(ctx, "split", 35, "agents") end }
 rex.action{ name = "rexdeck_builders", title = "rexdeck: builders board", run = function(ctx) open(ctx, "tab", 0, "builders") end }
 rex.action{ name = "rexdeck_context", title = "rexdeck: context of this pane", run = function(ctx) open(ctx, "split", 55, "context", ctx.block_id) end }
-rex.action{ name = "rexdeck_cockpit", title = "rexdeck: hub cockpit", run = function(ctx) open(ctx, "split", 40, "cockpit") end }
+rex.action{ name = "rexdeck_cockpit", title = "rexdeck: hub cockpit", run = function(ctx) open(ctx, "split", 45, "hub") end }
 rex.bind("${prefix}>a", "rexdeck_agents")
 rex.bind("${prefix}>b", "rexdeck_builders")
 rex.bind("${prefix}>c", "rexdeck_context")

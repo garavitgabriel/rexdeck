@@ -3,16 +3,16 @@
 //   rexdeck [agents]        one card per agent pane, with status and context gauge
 //   rexdeck builders        chief's triage board for parallel builder worktrees
 //   rexdeck context [pid]   live context/token view of one Claude session
-//   rexdeck cockpit [hub]   the hub's ledger, delegated work and controls
+//   rexdeck hub [name]      cockpit for your all-day hub: waiting, delegated, controls
 //   rexdeck keys            install ctrl+b key bindings into Rex
 //   rexdeck doctor          check node, rex, gh, config
 const [cmd = "agents", ...rest] = process.argv.slice(2)
 const apps: Record<string, string> = {
   agents: "./apps/agents.ts", builders: "./apps/builders.ts", context: "./apps/context.ts",
-  cockpit: "./apps/cockpit.ts", keys: "./keys.ts", doctor: "./doctor.ts",
+  hub: "./apps/hub.ts", cockpit: "./apps/hub.ts", keys: "./keys.ts", doctor: "./doctor.ts",
 }
 if (cmd === "-h" || cmd === "--help" || cmd === "help") {
-  console.log("rexdeck [agents|builders|context|cockpit|keys|doctor] [options]")
+  console.log("rexdeck [agents|builders|context|hub|keys|doctor] [options]")
   process.exit(0)
 }
 const target = apps[cmd]
