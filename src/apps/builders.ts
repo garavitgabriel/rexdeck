@@ -275,7 +275,7 @@ const B: Record<string, { word: string; color: number; glyph: string }> = {
   merged: { word: "MERGED", color: 0x4a515b, glyph: "✓" },
 }
 
-const state = { cards: [] as Card[], orphans: [] as Ret[], cursor: 0, offset: 0, loading: true, scanned: 0, repos: [] as string[], flash: "", hit: [] as { y: number; i: number }[] }
+const state = { all: false, cards: [] as Card[], orphans: [] as Ret[], cursor: 0, offset: 0, loading: true, scanned: 0, repos: [] as string[], flash: "", hit: [] as { y: number; i: number }[] }
 
 async function scan() {
   const repos = await discoverRepos()
@@ -302,7 +302,10 @@ async function scan() {
 
 // Items = cards then orphan returns, one list for the cursor.
 type Item = { kind: "card"; card: Card } | { kind: "ret"; ret: Ret }
-const items = (): Item[] => [...state.cards.map((card) => ({ kind: "card" as const, card })), ...state.orphans.map((ret) => ({ kind: "ret" as const, ret }))]
+// With packets, show only the chief's packets; a toggles every other worktree and orphan return.
+const packetMode = () => state.cards.some((c) => c.packet) && !state.all
+const items = (): Item[] => packetMode() ? state.cards.filter((c) => c.packet).map((card) => ({ kind: "card" as const, card }))
+  : [...state.cards.map((card) => ({ kind: "card" as const, card })), ...state.orphans.map((ret) => ({ kind: "ret" as const, ret }))]
 
 function ago(ms: number) {
   if (!ms) return "never"
@@ -327,10 +330,10 @@ function view(frame: Frame) {
   // Header pills.
   let x = text(frame, 1, head.y, " BUILDERS ", s(C.bg, 0xffb224, { bold: true })) + 2
   for (const k of ORDER) {
-    const n = state.cards.filter((c) => c.bucket === k).length
+    const n = state.cards.filter((c) => c.bucket === k && (!packetMode() || c.packet)).length
     if (n) x = text(frame, x, head.y, ` ${B[k]!.glyph} ${n} ${B[k]!.word.toLowerCase()} `, s(B[k]!.color, C.card, { bold: k === "needs" })) + 1
   }
-  if (state.orphans.length) x = text(frame, x, head.y, ` ✉ ${state.orphans.length} returns w/ open items `, s(C.accent, C.card)) + 1
+  if (state.orphans.length && !packetMode()) x = text(frame, x, head.y, ` ✉ ${state.orphans.length} returns w/ open items `, s(C.accent, C.card)) + 1
   const right = state.loading ? "scanning…" : `${state.repos.length} repos · ${ago(state.scanned)}`
   text(frame, Math.max(x + 1, W - right.length - 1), head.y, right, s(C.faint))
   text(frame, 0, rule.y, "─".repeat(W), s(C.rule))
@@ -427,7 +430,7 @@ function view(frame: Frame) {
     }
   }
 
-  const help = "↑↓/click select  ⏎ jump  l launch  p packet  o PR  e return  x handled  r rescan  q quit"
+  const help = "↑↓ select  ⏎ jump  l launch  p packet  a all  o PR  e return  x handled  r rescan  q quit"
   text(frame, 1, foot.y, help, s(C.faint))
   if (state.flash) text(frame, Math.max(help.length + 3, W - state.flash.length - 1), foot.y, truncate(state.flash, W - help.length - 4), s(C.accent, C.bg, { bold: true }))
 }
@@ -508,6 +511,7 @@ const app = runApp({
       else flash("no return on this card")
     }
     else if (key.text === "r") { state.loading = true; void scan() }
+    else if (key.text === "a") { state.all = !state.all; state.cursor = 0; flash(state.all ? "showing every worktree" : "showing packets only") }
     else if (key.text === "q") app.exit(0)
     else return false
     return true
