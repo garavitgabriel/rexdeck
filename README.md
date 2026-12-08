@@ -1,24 +1,111 @@
 # rexdeck
 
-Terminal cockpits for Claude Code agents running in [Rex](https://www.superlogical.com/rex), built with [vercel-labs/tui](https://github.com/vercel-labs/tui).
+Terminal cockpits for [Claude Code](https://claude.com/claude-code) agents running in [Rex](https://www.superlogical.com/rex), built with [vercel-labs/tui](https://github.com/vercel-labs/tui).
 
-> Status: early, private preview. Public release coming.
+When you run several Claude Code sessions at once (a chief that hands work out, builders in their own git worktrees, background agents), the hard part is knowing which one needs you. rexdeck reads what Claude Code and git already write to disk and shows it as live boards in a Rex pane. It shows who is waiting on you, who is working, what came back, what never got reported, and how full each session's context is. It is read-only: it never pushes, merges or edits your files.
 
-| Command | What it shows |
-|---|---|
-| `rexdeck agents` | One card per agent pane across every Rex session: status (needs you / working / done / idle), task name, project, live context gauge. Click or Enter jumps to the pane. |
-| `rexdeck builders` | A chief's triage board for parallel builder worktrees: who needs you (open questions, waiting on a prompt, failing checks, unreviewed PRs), who is silent, what can be cleaned up. |
-| `rexdeck context [pid]` | Live context and token view of one Claude Code session. |
-| `rexdeck cockpit [hub]` | Your all-day hub session's ledger, delegated work and controls. *(in progress)* |
-| `rexdeck keys` | Installs `ctrl+b a/b/c/m` bindings into Rex. |
-| `rexdeck doctor` | Checks node, rex, gh and your config. |
+![The builders board: one card per packet, triaged into needs you, working and not launched](docs/builders.png)
+
+## Requirements
+
+- [Rex](https://www.superlogical.com/rex), the terminal rexdeck runs in and jumps between panes of
+- Node 24 or newer (rexdeck runs its TypeScript directly, with no build step)
+- [Claude Code](https://claude.com/claude-code)
+- Optional: the GitHub CLI `gh`, signed in, for PR state on the builders board
 
 ## Install
 
 ```sh
-git clone <repo> && cd rexdeck && npm install && npm link   # needs Node 24+
-rexdeck doctor
-rexdeck keys            # ctrl+b a agents · b builders · c context · m cockpit
+git clone <this repo's URL> rexdeck
+cd rexdeck
+npm install
+npm link            # puts `rexdeck` on your PATH
+rexdeck keys        # adds ctrl+b bindings to Rex's init.lua (a backup is written first)
+rexdeck doctor      # checks node, rex, gh and your config
 ```
 
-Settings live in `~/.config/rexdeck/config.json` (see `examples/config.json`). Nothing personal is hard-coded: hubs, their files and their commands are all config.
+`rexdeck keys --remove` takes the bindings out again. `rexdeck keys --prefix ctrl+a` uses another prefix.
+
+## The four views
+
+| Key | Command | What it shows |
+|---|---|---|
+| `ctrl+b a` | `rexdeck agents` | One card per Claude Code pane across every Rex session: needs you, working, done or idle, with task name, project and a live context gauge. Enter jumps to the pane. Opens as a split on the right. |
+| `ctrl+b b` | `rexdeck builders` | A chief's triage board for parallel builders in git worktrees. **Needs you**: a return with open questions, decisions or deviations, a builder waiting on a prompt, failing checks, or a PR with no review. **Ready**: only your merge is left. **Working**: a live session is in the worktree. **Silent**: no session and no return for hours. **Clean up**: the worktree can go. With packets, it adds **Not launched** and **Merged**, and `l` launches a packet in a new tab. Opens in a new tab. |
+| `ctrl+b c` | `rexdeck context [pid\|session-id]` | The context and token use of the Claude session in the pane you are in: a verdict on how many more messages fit, what is eating the context (tool results by tool, biggest results, events) and tips you can send to the session. |
+| `ctrl+b m` | `rexdeck hub [name]` | A cockpit for an all-day hub session: what is waiting on you, every background agent the hub delegated (flagging finished results it never reported) and the other live sessions. Keys from your config type commands into the hub's pane. |
+
+![The context view of one session](docs/context.png)
+
+![The hub cockpit: waiting on you, delegated agents, everything else](docs/hub.png)
+
+## Config
+
+Settings live in `~/.config/rexdeck/config.json`, or in the file `$REXDECK_CONFIG` names. Every key is optional. `examples/config.json` is a full example. rexdeck keeps its own small state (handled returns, read results) in `~/.local/state/rexdeck` (or under `$XDG_STATE_HOME`).
+
+### `builders`
+
+| Key | Default | Meaning |
+|---|---|---|
+| `returns` | `[]` | Folders of builder return files (`*return*.md`, see below). |
+| `repos` | `[]` | Repos to scan for worktrees. Empty means every repo under `scanRoot` that has more than one worktree. |
+| `scanRoot` | `~/Projects` | Where to look for repos when `repos` is empty. |
+| `packets` | none | Folders of packet files (see below). With packets, the board shows one card per packet; `a` toggles every other worktree. |
+| `days` | `14` | How far back returns count. |
+| `silentHours` | `3` | Quiet time before a worktree with no session and no return is marked silent. |
+| `every` | `30` | Rescan interval in seconds. |
+
+Command-line flags override these: `--repo PATH`, `--returns DIR`, `--packets DIR`, `--hours N`, `--days N`, `--every SECONDS`.
+
+### Packets
+
+A packet is a markdown file a chief writes for one builder: one task, one branch. It sits in a folder inside the repo, one subfolder per run (for example `packets/r1/02-search-index.md`). Its frontmatter joins it to the builder's worktree, session and return:
+
+```md
+---
+packet: r1-02                       # id; a return file's `packet:` field matches it (default: file name)
+run: r1                             # the run it belongs to (default: its folder name)
+branch: r1/02-search-index          # the builder's branch; required, files without it are skipped
+worktree: ../shop-wt/r1-02-search-index   # where the worktree goes, relative to the repo
+chief: atlas                        # the chief's Claude session name; its status shows on the card
+status: merged                      # optional; `merged` marks it done by hand
+launch: git worktree add ../shop-wt/r1-02-search-index -b r1/02-search-index && cd ... && claude ...
+---
+# Search: nightly product index rebuild
+```
+
+`launch` is the shell line `l` runs in a new Rex tab. The `# heading` becomes the card's title.
+
+A **return file** is what a builder writes when it finishes: markdown with frontmatter (`title`, `returned_at`, `branch`, `packet`, `repo`) and sections named `## Open questions`, `## Unilateral decisions` and `## Deviations`. Bullets under those headings are what make a card say "needs you". A `none` bullet counts as empty.
+
+### `hubs`
+
+A hub is a long-running chief session. Each key under `hubs` is one hub; `defaultHub` names the one `ctrl+b m` opens.
+
+| Key | Meaning |
+|---|---|
+| `label` | Display name. |
+| `sessionMatch` | Regex tested against Claude session names to find the hub (default: the hub's key). |
+| `state` | `{ "kind": "kv", "path": ... }`: a `key: value` file (`day`, `tick_job` as a cron line, `last_rollup`, `quiet`, `relay_file`, `pending_for_rollup` as items separated by `;;`). Or `{ "kind": "markdown-ledger", "path": ... }`: `## Heading` sections of bullets, picked by `sections`. |
+| `sections` | For a markdown ledger: which headings count as `waiting`, `running`, `elsewhere` and `done` (loose, case-insensitive). |
+| `tasks` | `{ "kind": "pipe", "path": ... }`: lines like `- id \| status \| owner \| area \| due DATE \| added DATE \| text`. `waitingStatuses`, `activeStatuses`, `yourOwner` and `yourStatuses` say which tasks show as waiting, running or yours. |
+| `relays` | `{ "dir": ..., "glob": "relay-*.md" }`: the newest relay file is shown in the status strip. |
+| `returns` | Folders of builder returns, as for `builders`. |
+| `relayAt` | `[warn, urgent]` context percentages for the hub's gauge. |
+| `commands` | Keys typed into the hub's pane when it is idle, for example `{ "s": { "label": "status", "send": "/hub status" } }`. |
+
+## Try it on demo data
+
+`examples/demo.sh` builds a made-up world in `examples/demo/` (gitignored). It has a fake `$HOME` with five Claude sessions, a hub called `atlas` with three background agents, a small git repo with three packets, and a config for all of it. The screenshots above come from it. Your own sessions and files are not read.
+
+```sh
+sh examples/demo.sh          # builds the world and prints the commands to view it
+# run the printed builders / hub / context commands in a Rex pane
+sh examples/demo.sh --stop   # stops the background processes that stand in for live sessions
+```
+
+The fake sessions are `sleep` processes, so they look alive to rexdeck until you run `--stop`. `rexdeck agents` reads real Rex panes, so it has no demo.
+
+## License
+
+MIT
