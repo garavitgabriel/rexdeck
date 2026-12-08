@@ -34,7 +34,7 @@ export type HubConfig = {
 }
 
 export type Config = {
-  builders: { returns: string[]; repos: string[]; scanRoot: string; days: number; silentHours: number; every: number }
+  builders: { returns: string[]; repos: string[]; packets?: string[]; scanRoot: string; days: number; silentHours: number; every: number }
   hubs: Record<string, HubConfig>
   defaultHub?: string
 }
