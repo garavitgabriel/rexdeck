@@ -255,7 +255,7 @@ async function scanRepo(repo: string, sessions: Map<string, any>, returns: Ret[]
     const merged = !!exists && (await ok("git", ["merge-base", "--is-ancestor", p.branch, main], repo))
     const pr = prs.get(p.branch)
     const c: Card = { bucket: "notlaunched", repo: basename(repo), path: p.worktree, branch: p.branch, ahead: 0, dirty: 0, lastCommit: 0, pr, ret, reasons: [], packet: p, chief: sessionByName(p.chief) }
-    if (p.status === "merged" || pr?.state === "MERGED" || (merged && exists && ret)) c.bucket = "merged"
+    if (p.status === "merged" || p.status === "closed" || pr?.state === "MERGED" || (merged && exists && ret)) c.bucket = "merged"
     return c
   }))
   const wtCards = await Promise.all(wts.filter((w) => !packets.some((p) => p.branch === w.branch)).map(cardFor))
