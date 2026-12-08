@@ -179,9 +179,15 @@ const daysFrom = (ymd: string) => Math.round((dayStart(ymd) - dayStart(today()))
 
 /** A task line's text: "What … Done when: … — 12-01 note — 12-03 note". */
 function taskParts(text: string) {
-  const [body = "", ...notes] = text.split(" — ")
-  const at = body.indexOf(" Done when:")
-  return { what: (at < 0 ? body : body.slice(0, at)).trim(), doneWhen: at < 0 ? "" : body.slice(at + " Done when:".length).trim(), notes: notes.map((n) => n.trim()).filter(Boolean) }
+  const at = text.indexOf(" Done when:")
+  const clean = (n: string[]) => n.map((x) => x.trim()).filter(Boolean)
+  if (at >= 0) {
+    // "What" may contain dashes; notes start after the first " — " that follows "Done when:".
+    const [doneWhen = "", ...notes] = text.slice(at + " Done when:".length).split(" — ")
+    return { what: text.slice(0, at).trim(), doneWhen: doneWhen.trim(), notes: clean(notes) }
+  }
+  const [what = "", ...notes] = text.split(" — ")
+  return { what: what.trim(), doneWhen: "", notes: clean(notes) }
 }
 
 /** An own task stays in NEEDS YOU when it is overdue, due within 2 days, or open 7+ days; the rest fold. */
