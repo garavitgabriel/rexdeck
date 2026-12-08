@@ -6,6 +6,7 @@
 //   rexdeck hub [name]      cockpit for your all-day hub session: needs you, in progress, done today
 //   rexdeck keys            install ctrl+b key bindings into Rex
 //   rexdeck doctor          check node, rex, gh, config
+//   rexdeck open VIEW BLOCK open a view next to BLOCK at its remembered place (used by the keys)
 const [cmd = "agents", ...rest] = process.argv.slice(2)
 const apps: Record<string, string> = {
   agents: "./apps/agents.ts", builders: "./apps/builders.ts", context: "./apps/context.ts",
@@ -15,6 +16,7 @@ if (cmd === "-h" || cmd === "--help" || cmd === "help") {
   console.log("rexdeck [agents|builders|context|hub|keys|doctor] [options]")
   process.exit(0)
 }
+if (cmd === "open") { process.argv = [process.argv[0]!, process.argv[1]!, "__open", ...rest]; await import("./place.ts"); process.exit(0) }
 const target = apps[cmd]
 if (!target) { console.error(`rexdeck: unknown command "${cmd}" (try rexdeck help)`); process.exit(2) }
 process.argv = [process.argv[0]!, process.argv[1]!, ...rest]

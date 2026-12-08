@@ -5,6 +5,7 @@
 // Estimates: tool-result sizes (chars/4) and the "baseline" (first call = system prompt + tools + memory).
 
 import { readFileSync, readdirSync, statSync, existsSync } from "node:fs"
+import { moveSelf } from "../place.ts"
 import { homedir } from "node:os"
 import { join, basename } from "node:path"
 import { runApp, split, text, paint, truncate, type Frame } from "tui"
@@ -255,7 +256,7 @@ function view(frame: Frame) {
     if (e.delta) text(frame, r.x + r.columns - 8, y, `${e.delta > 0 ? "+" : "−"}${fmt(Math.abs(e.delta))}`.padStart(7), s(col, C.panel))
   })
 
-  const keysHelp = PANE ? `1-${Math.max(1, nTips)} send that tip to the session · c compact · q quit` : "q quit · open with ctrl+b c to get action keys"
+  const keysHelp = PANE ? `1-${Math.max(1, nTips)} send that tip to the session · c compact · v move · q quit` : "v move · q quit · open with ctrl+b c to get action keys"
   text(frame, 1, foot.y, model.err ? `⚠ ${model.err}` : truncate(keysHelp + " · est. = chars÷4", W - 2), s(model.err ? C.red : C.faint))
   if (flash.text) text(frame, Math.max(1, W - flash.text.length - 2), foot.y, flash.text, s(flash.bad ? C.amber : C.teal, C.bg, { bold: true }))
 }
@@ -307,6 +308,7 @@ const app = runApp({
   view,
   keys: (key) => {
     if (key.text === "q") { app.exit(0); return true }
+    if (key.text === "v") { flash.text = moveSelf("context", process.argv.slice(2), () => app.exit(0)); app.redraw(); return true }
     if (key.text === "c") { void act("c", "/compact", "compact the session"); return true }
     const n = Number(key.text)
     if (n >= 1 && n <= 3 && model.tips[n - 1]?.nudge) { void act(key.text!, model.tips[n - 1]!.nudge!, `send tip ${n} to the session`); return true }

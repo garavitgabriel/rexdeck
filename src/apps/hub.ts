@@ -13,6 +13,7 @@
 // Read-only except its own "seen" list in the state folder and a snapshot file the hub can read.
 
 import { execFile } from "node:child_process"
+import { moveSelf } from "../place.ts"
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { matchesShortcut, paint, runApp, split, text, truncate, type Frame } from "tui"
@@ -541,7 +542,7 @@ function drawHelp(frame: Frame, main: any, foot: any, s: (fg: number, bg?: numbe
     ["x", "mark an agent's result read / unread"],
     ["h", "jump to the hub"],
     ["m", `hub menu (${menu}): then the command's key twice; esc closes`],
-    ["?", "this list"], ["Q", "quit"],
+    ["v", "move this cockpit: right → below → left → above → tab (remembered)"], ["?", "this list"], ["Q", "quit"],
   ]
   lines.slice(0, Math.max(0, main.rows - 2)).forEach(([k, d], i) => {
     text(frame, main.x + 2, main.y + 2 + i, k, s(C.amber, C.panel, { bold: true }))
@@ -625,6 +626,7 @@ const app = runApp({
     else if (key.text === "x") toggleAgent(row?.agent?.id)
     else if (key.text === "h") void jumpHub()
     else if (key.text === "Q") app.exit(0)
+    else if (key.text === "v") say(moveSelf("hub", process.argv.slice(2), () => app.exit(0)))
     else if (key.text === "?") state.help = true
     else if (key.text === "m") { state.menu = true; state.armed = "" }
     else if (key.text && (ITEM_KEYS as string[]).includes(key.text) || key.text === "y") itemAction(key.text!, row)

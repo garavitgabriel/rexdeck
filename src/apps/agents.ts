@@ -6,6 +6,7 @@
 // Jump errors are shown in the footer and appended to board.log beside this file.
 
 import { execFile } from "node:child_process"
+import { moveSelf } from "../place.ts"
 import { appendFileSync, mkdirSync, readdirSync, readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { basename, dirname, join } from "node:path"
@@ -274,7 +275,7 @@ function view(frame: Frame) {
     text(frame, 1, detail.y + 1, truncate(`${cur.app}${cur.project ? " in " + cur.project : ""} · Rex: ${cur.pane.session} › ${cur.pane.window} — ${full}`, W - 2), s(C.sub, C.bg))
   }
 
-  const help = "↑↓ move  ⏎/click jump  z zoom  c context  b builders  a " + (state.showAll ? "agents" : "all") + "  r refresh  q quit"
+  const help = "↑↓ move  ⏎/click jump  z zoom  c context  b builders  a " + (state.showAll ? "agents" : "all") + "  r refresh  v move  q quit"
   text(frame, 1, footer.y, help, s(C.faint, C.bg))
   if (state.flash) {
     const room = W - help.length - 4
@@ -308,6 +309,7 @@ const app = runApp({
     else if (key.text === "a") { state.showAll = !state.showAll; state.cursor = 0; state.offset = 0 }
     else if (key.text === "r") void poll()
     else if (key.text === "q") app.exit(0)
+    else if (key.text === "v") say(moveSelf("agents", process.argv.slice(2), () => app.exit(0)))
     else return false
     return true
   },

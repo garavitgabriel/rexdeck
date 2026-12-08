@@ -20,6 +20,7 @@
 // worktree → live session, and a return whose `packet:` names it. Adds NOT LAUNCHED and MERGED.
 
 import { execFile } from "node:child_process"
+import { moveSelf } from "../place.ts"
 import { readFileSync, readdirSync, statSync, existsSync, realpathSync, mkdirSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join, basename, resolve, dirname } from "node:path"
@@ -286,7 +287,7 @@ function nextMove(c: Card): { say: string; color: number } {
     case "notlaunched": return { say: c.packet?.launch ? "launch it — press l twice" : "paste the packet's launch line", color: 0x7cc4ff }
     case "merged": return { say: c.path && existsSync(c.path) ? "done — remove the worktree when its session is closed" : "done", color: green }
     case "working": return { say: "nothing — the builder is working", color: blue }
-    case "silent": return { say: "builder stopped without a return — ⏎ jump in, or relaunch it", color: 0xff6166 }
+    case "silent": return { say: c.session ? "builder stopped without a return — ⏎ jump in" : "builder isn't running — l (twice) restarts it in its worktree", color: 0xff6166 }
     case "cleanup": return { say: "remove the worktree (nothing left in it)", color: 0x9aa3ae }
     case "ready": return { say: "merge it — o opens the PR (checks green)", color: green }
   }
@@ -570,6 +571,7 @@ const KEYS: [string, string][] = [
   ["o", "open the PR"],
   ["a", "clean-up view: every worktree on the machine"],
   ["r", "refresh now (the board refreshes every 30 s anyway)"],
+  ["v", "move this board: right → below → left → above → tab (remembered)"],
   ["q", "close this board"],
 ]
 
@@ -720,16 +722,22 @@ let armed = 0
 async function launch() {
   const it = items()[state.cursor]
   const p = it?.kind === "card" ? it.card.packet : undefined
-  if (!p || it?.kind !== "card" || it.card.bucket !== "notlaunched") return flash("pick a packet that isn't launched yet")
+  if (!p || it?.kind !== "card") return flash("pick a packet")
   if (!p.launch) return flash("this packet has no launch: line")
-  if (Date.now() - armed > 4000) { armed = Date.now(); return flash(`press l again to launch ${p.id} in a new tab`) }
+  // Relaunch: the worktree exists but no builder runs in it. Start from the launch line's first step after
+  // the worktree is made (npm install / claude …), inside the worktree, so nothing has to be fixed by hand.
+  const relaunch = it.card.bucket !== "notlaunched"
+  if (relaunch && (it.card.session || !it.card.path || !existsSync(it.card.path))) return flash("this builder is running or finished — nothing to launch")
+  const rest = relaunch ? p.launch.replace(/^.*?cd [^&]+&&\s*/, "") : p.launch
+  if (relaunch && rest === p.launch) return flash("couldn't find the step after the worktree in the launch line")
+  if (Date.now() - armed > 4000) { armed = Date.now(); return flash(`press l again to ${relaunch ? "restart the builder in its worktree" : "launch " + p.id + " in a new tab"}`) }
   armed = 0
   const shell = process.env.SHELL || "/bin/zsh"
   // --keep-open: if any step of the launch line fails, the tab stays and shows the error.
-  const args = ["window", "new", p.id, "--keep-open", "-c", p.repo]
+  const args = ["window", "new", p.id, "--keep-open", "-c", relaunch ? it.card.path : p.repo]
   const here = process.env.REX_SESSION || process.env.REX_BLOCK // a block id also names its session
   if (here) args.push("-s", here)
-  const err = await new Promise<string>((res) => execFile("rex", [...args, "--", shell, "-lc", p.launch], { timeout: 15000 }, (e, _o, se) => res(e ? (se || e.message).trim() : "")))
+  const err = await new Promise<string>((res) => execFile("rex", [...args, "--", shell, "-lc", rest], { timeout: 15000 }, (e, _o, se) => res(e ? (se || e.message).trim() : "")))
   flash(err ? `launch failed — ${err.split("\n")[0]}` : `launched ${p.id} in tab "${p.id}" — if it stops, the tab shows why`)
   setTimeout(() => void scan(), 4000)
 }
@@ -783,6 +791,7 @@ const app = runApp({
     else if (key.text === "r") { state.loading = true; void scan() }
     else if (key.text === "a") { state.all = !state.all; state.cursor = 0; flash(state.all ? "clean-up view: every worktree on the machine" : "packets only") }
     else if (key.text === "q") app.exit(0)
+    else if (key.text === "v") flash(moveSelf("builders", process.argv.slice(2), () => app.exit(0)))
     else return false
     return true
   },
