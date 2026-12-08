@@ -2,10 +2,24 @@
 // re-run replaces them and `rexdeck keys --remove` takes them out. A backup is written first.
 //   ctrl+b a  agents board (split right)     ctrl+b c  context of the pane you're in
 //   ctrl+b b  builders board (new tab)        ctrl+b m  cockpit for your default hub
+// Where each view opens comes from config.json → "keys" (see DEFAULT_KEYS): open = right | left | below |
+// above | tab, size = % of the pane it splits. Add entries to bind more keys, e.g. the builders board below.
 import { execFileSync } from "node:child_process"
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
-import { CLI, HOME } from "./config.ts"
+import { CLI, CONFIG_PATH, HOME } from "./config.ts"
+
+type KeySpec = { view: "agents" | "builders" | "context" | "hub"; open: "right" | "left" | "below" | "above" | "tab"; size?: number; args?: string[] }
+const DEFAULT_KEYS: Record<string, KeySpec> = {
+  a: { view: "agents", open: "right", size: 35 },
+  b: { view: "builders", open: "tab" },
+  c: { view: "context", open: "right", size: 55 },
+  m: { view: "hub", open: "right", size: 45 },
+}
+function keySpecs(): Record<string, KeySpec> {
+  try { return { ...DEFAULT_KEYS, ...(JSON.parse(readFileSync(CONFIG_PATH, "utf8")).keys ?? {}) } } catch { return DEFAULT_KEYS }
+}
+const TITLES = { agents: "agents board", builders: "builders board", context: "context of this pane", hub: "hub cockpit" }
 
 const INIT = process.env.REX_CONFIG ?? join(process.env.XDG_CONFIG_HOME ?? join(HOME, ".config"), "rex/init.lua")
 const START = "-- >>> rexdeck (managed by `rexdeck keys`; edit there, not here)"
@@ -19,23 +33,20 @@ function block(): string {
   const prefix = process.argv.includes("--prefix") ? process.argv[process.argv.indexOf("--prefix") + 1]! : "ctrl+b"
   return `${START}
 local REX, NODE, CLI = ${lua(rex)}, ${lua(node)}, ${lua(CLI)}
-local function open(ctx, how, ratio, ...)
+local function open(ctx, where, ratio, ...)
   local argv
-  if how == "tab" then
+  if where == "tab" then
     argv = { REX, "window", "new", "rexdeck", "-s", ctx.session_id, "--", NODE, CLI, ... }
   else
-    argv = { REX, "split", "-b", ctx.block_id, "--split=right", "--ratio", tostring(ratio), "--", NODE, CLI, ... }
+    argv = { REX, "split", "-b", ctx.block_id, "--split=" .. where, "--ratio", tostring(ratio), "--", NODE, CLI, ... }
   end
   rex.exec(argv)
 end
-rex.action{ name = "rexdeck_agents", title = "rexdeck: agents board", run = function(ctx) open(ctx, "split", 35, "agents") end }
-rex.action{ name = "rexdeck_builders", title = "rexdeck: builders board", run = function(ctx) open(ctx, "tab", 0, "builders") end }
-rex.action{ name = "rexdeck_context", title = "rexdeck: context of this pane", run = function(ctx) open(ctx, "split", 55, "context", ctx.block_id) end }
-rex.action{ name = "rexdeck_cockpit", title = "rexdeck: hub cockpit", run = function(ctx) open(ctx, "split", 45, "hub") end }
-rex.bind("${prefix}>a", "rexdeck_agents")
-rex.bind("${prefix}>b", "rexdeck_builders")
-rex.bind("${prefix}>c", "rexdeck_context")
-rex.bind("${prefix}>m", "rexdeck_cockpit")
+${Object.entries(keySpecs()).map(([k, v]) => {
+    const name = `rexdeck_${k.replace(/\W/g, "_")}`
+    const args = [v.view, ...(v.args ?? [])].map(lua).join(", ") + (v.view === "context" ? ", ctx.block_id" : "")
+    return `rex.action{ name = ${lua(name)}, title = ${lua(`rexdeck: ${TITLES[v.view]} (${v.open})`)}, run = function(ctx) open(ctx, ${lua(v.open)}, ${v.size ?? 40}, ${args}) end }\nrex.bind(${lua(`${prefix}>${k}`)}, ${lua(name)})`
+  }).join("\n")}
 ${END}`
 }
 
@@ -48,4 +59,4 @@ mkdirSync(dirname(INIT), { recursive: true })
 if (current) copyFileSync(INIT, `${INIT}.rexdeck-backup`)
 writeFileSync(INIT, next)
 try { execFileSync("rex", ["config", "reload"], { stdio: "ignore" }) } catch {}
-console.log(remove ? `rexdeck keys removed from ${INIT}` : `rexdeck keys installed in ${INIT} (backup: init.lua.rexdeck-backup)\n  ctrl+b a agents · ctrl+b b builders · ctrl+b c context · ctrl+b m cockpit`)
+console.log(remove ? `rexdeck keys removed from ${INIT}` : `rexdeck keys installed in ${INIT} (backup: init.lua.rexdeck-backup)\n  ` + Object.entries(keySpecs()).map(([k, v]) => `ctrl+b ${k} ${v.view} (${v.open}${v.size ? " " + v.size + "%" : ""})`).join(" · "))
