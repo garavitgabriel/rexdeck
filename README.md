@@ -31,7 +31,7 @@ rexdeck doctor      # checks node, rex, gh and your config
 | Key | Command | What it shows |
 |---|---|---|
 | `ctrl+b a` | `rexdeck agents` | One card per Claude Code pane across every Rex session: needs you, working, done or idle, with task name, project and a live context gauge. Enter jumps to the pane. Opens as a split on the right. |
-| `ctrl+b b` | `rexdeck builders` | A chief's triage board for parallel builders in git worktrees. **Needs you**: a return with open questions, decisions or deviations, a builder waiting on a prompt, failing checks, or a PR with no review. **Ready**: only your merge is left. **Working**: a live session is in the worktree. **Silent**: no session and no return for hours. **Clean up**: the worktree can go. With packets, it adds **Not launched** and **Merged**, and `l` launches a packet in a new tab. Opens in a new tab. |
+| `ctrl+b b` | `rexdeck builders` | A chief's triage board for parallel builders in git worktrees. **Needs you**: a return with open questions, decisions or deviations, a builder waiting on a prompt, failing checks, or a PR with no review. **Ready**: only your merge is left. **Working**: a live session is in the worktree. **Silent**: no session and no return for hours. **Clean up**: the worktree can go. With packets, it adds **Not launched** and **Merged**, and `l` launches a packet in a new tab. The detail panel says whose move it is, what the packet is about, the builder session and what its return holds. `p` shows a packet overview (`r` for the raw file), `a` the clean-up view of every worktree on the machine, and `?` every key. The footer shows only the keys that fit the selected card. Opens in a new tab. |
 | `ctrl+b c` | `rexdeck context [pid\|session-id]` | The context and token use of the Claude session in the pane you are in: a verdict on how many more messages fit, what is eating the context (tool results by tool, biggest results, events) and tips you can send to the session. |
 | `ctrl+b m` | `rexdeck hub [name]` (or `cockpit`) | A cockpit for an all-day hub session, showing only what the hub owns. **NEEDS YOU**: the hub asking you something, finished agents it never reported, waiting tasks, your own open tasks with how long they've been open. **IN PROGRESS**: running agents and active tasks by owner. **DONE TODAY**: finished agents with the first line of their result, tasks done today. Keys from your config type commands into the hub's pane (press twice to send). Other sessions live on `rexdeck agents`. |
 
@@ -50,7 +50,7 @@ Settings live in `~/.config/rexdeck/config.json`, or in the file `$REXDECK_CONFI
 | `returns` | `[]` | Folders of builder return files (`*return*.md`, see below). |
 | `repos` | `[]` | Repos to scan for worktrees. Empty means every repo under `scanRoot` that has more than one worktree. |
 | `scanRoot` | `~/Projects` | Where to look for repos when `repos` is empty. |
-| `packets` | none | Folders of packet files (see below). With packets, the board shows one card per packet; `a` toggles every other worktree. |
+| `packets` | none | Folders of packet files (see below). With packets, the board shows one card per packet; `a` toggles the clean-up view (every worktree on the machine). |
 | `days` | `14` | How far back returns count. |
 | `silentHours` | `3` | Quiet time before a worktree with no session and no return is marked silent. |
 | `every` | `30` | Rescan interval in seconds. |
