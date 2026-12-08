@@ -88,6 +88,7 @@ function rex(args: string[]): Promise<string> {
   )
 }
 
+const alerted = new Set<string>()
 async function poll() {
   try {
     const { sessions } = JSON.parse(await rex(["ls", "--json"])) as { sessions: { session_id: string }[] }
@@ -106,6 +107,11 @@ async function poll() {
       if (i >= 0) state.cursor = i
     }
     state.error = ""
+    // Alert (bell + desktop notification) the first time a pane starts waiting on you.
+    const blocked = state.rows.filter((r) => r.state === "blocked")
+    const fresh = blocked.filter((r) => !alerted.has(r.pane.block_id + (r.rec?.updated_at ?? "")))
+    for (const r of blocked) alerted.add(r.pane.block_id + (r.rec?.updated_at ?? ""))
+    if (fresh.length && state.lastPoll) process.stdout.write(`\x07\x1b]9;rexdeck: ${fresh[0]!.title.replace(/[\x00-\x1f]/g, " ").slice(0, 80)} needs you\x07`)
   } catch (e) {
     state.error = (e as Error).message
   }
