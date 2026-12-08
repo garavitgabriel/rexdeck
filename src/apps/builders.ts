@@ -249,6 +249,26 @@ async function scanRepo(repo: string, sessions: Map<string, any>, returns: Ret[]
   }
 }
 
+/** The chief's next action for a card, in one line. */
+function nextMove(c: Card): { say: string; color: number } {
+  const q = c.ret?.open.length ?? 0, d = c.ret?.decisions.length ?? 0
+  const amber = 0xffb224, green = 0x62c073, blue = 0x52a8ff
+  switch (c.bucket) {
+    case "notlaunched": return { say: c.packet?.launch ? "launch it — press l twice" : "paste the packet's launch line", color: 0x7cc4ff }
+    case "merged": return { say: c.path && existsSync(c.path) ? "done — remove the worktree when its session is closed" : "done", color: green }
+    case "working": return { say: "nothing — the builder is working", color: blue }
+    case "silent": return { say: "builder stopped without a return — ⏎ jump in, or relaunch it", color: 0xff6166 }
+    case "cleanup": return { say: "remove the worktree (nothing left in it)", color: 0x9aa3ae }
+    case "ready": return { say: "merge it — o opens the PR (checks green)", color: green }
+  }
+  if (c.session?.status === "waiting") return { say: "the builder is waiting on a prompt — ⏎ to answer it", color: amber }
+  if (q) return { say: `answer ${q} question${q > 1 ? "s" : ""} — ⏎ to reply in the builder, then merge`, color: amber }
+  if (d) return { say: `check ${d} decision${d > 1 ? "s" : ""} it made alone, then merge (x when handled)`, color: amber }
+  if (c.ret) return { say: "returned clean — review the diff and merge", color: green }
+  if (c.pr?.checks === "fail") return { say: "PR checks failing — o opens the PR", color: amber }
+  return { say: c.reasons[0] ?? "—", color: 0x9aa3ae }
+}
+
 function triage(c: Card) {
   const r = c.reasons
   if (c.bucket === "notlaunched") { r.push(c.packet?.launch ? "ready to launch · l launches it" : "no worktree yet · paste its launch line"); return }
@@ -298,7 +318,7 @@ const B: Record<string, { word: string; color: number; glyph: string }> = {
   cleanup: { word: "CLEAN UP", color: 0x7a8490, glyph: "⌫" },
   quiet: { word: "IN FLIGHT", color: 0x9aa3ae, glyph: "○" },
   notlaunched: { word: "NOT LAUNCHED", color: 0x7cc4ff, glyph: "◌" },
-  merged: { word: "MERGED", color: 0x4a515b, glyph: "✓" },
+  merged: { word: "MERGED", color: 0x62c073, glyph: "✓" },
 }
 
 const state = { all: false, cards: [] as Card[], orphans: [] as Ret[], cursor: 0, offset: 0, loading: true, scanned: 0, repos: [] as string[], flash: "", hit: [] as { y: number; i: number }[] }
@@ -452,6 +472,9 @@ function view(frame: Frame) {
     if (it?.kind === "card") {
       const c = it.card
       text(frame, d.x, y++, truncate(c.packet ? c.packet.title : c.branch, d.w), s(C.text, C.panel, { bold: true }))
+      const mv = nextMove(c)
+      const mx = text(frame, d.x, y, " YOUR MOVE ", s(C.bg, mv.color, { bold: true })) + 1
+      text(frame, mx, y++, truncate(mv.say, d.w - (mx - d.x)), s(mv.color, C.panel, { bold: true }))
       y++
       if (c.packet) {
         line("packet", `${c.packet.id} · run ${c.packet.run} · ${basename(c.packet.file)}`)
