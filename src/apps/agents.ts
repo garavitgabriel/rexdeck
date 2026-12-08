@@ -14,7 +14,9 @@ import { matchesShortcut, runApp, split, text, paint, truncate, type Frame } fro
 
 // tui reads a plain number as a 256-palette index; truecolor must be "#rrggbb".
 const hex = (n?: number) => (n === undefined ? undefined : (`#${n.toString(16).padStart(6, "0")}` as `#${string}`))
-import { CLI, SRC, STATE_DIR } from "../config.ts"
+import { CLI, opt, SRC, STATE_DIR } from "../config.ts"
+// --session NAME|ID: show only one Rex session (for demos and screenshots).
+const ONLY = opt("--session")[0]
 const SNAPSHOT = join(SRC, "lua/snapshot.lua")
 const LOG = join(STATE_DIR, "agents.log")
 const POLL_MS = 2000
@@ -92,7 +94,8 @@ function rex(args: string[]): Promise<string> {
 const alerted = new Set<string>()
 async function poll() {
   try {
-    const { sessions } = JSON.parse(await rex(["ls", "--json"])) as { sessions: { session_id: string }[] }
+    const all = (JSON.parse(await rex(["ls", "--json"])) as { sessions: { session_id: string; label?: string; name?: string }[] }).sessions
+    const sessions = ONLY ? all.filter((s) => s.session_id === ONLY || s.session_id.endsWith(ONLY) || s.label === ONLY || s.name === ONLY) : all
     const perSession = await Promise.all(
       sessions.map((s) =>
         rex(["do", "-s", s.session_id, SNAPSHOT, `sid=${s.session_id}`, "--json"])

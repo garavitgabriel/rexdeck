@@ -12,6 +12,9 @@ When you run several Claude Code sessions at once (a chief that hands work out, 
 - Node 24 or newer (rexdeck runs its TypeScript directly, with no build step)
 - [Claude Code](https://claude.com/claude-code)
 - Optional: the GitHub CLI `gh`, signed in, for PR state on the builders board
+- macOS is what it is built and tested on. Linux should work wherever Rex runs; Windows is untested.
+
+rexdeck reads what Claude Code writes to `~/.claude` (sessions, transcripts, the context status file). Other agents that report their status to Rex (Codex, for example) appear on the agents board with their state, but without names, context gauges or the other Claude-specific details.
 
 ## Install
 
@@ -30,7 +33,7 @@ rexdeck doctor      # checks node, rex, gh and your config
 
 | Key | Command | What it shows |
 |---|---|---|
-| `ctrl+b a` | `rexdeck agents` | One card per Claude Code pane across every Rex session: needs you, working, done or idle, with task name, project and a live context gauge. Enter jumps to the pane. Opens as a split on the right. |
+| `ctrl+b a` | `rexdeck agents [--session NAME]` | One card per Claude Code pane across every Rex session: needs you, working, done or idle, with task name, project and a live context gauge. Enter jumps to the pane. Opens as a split on the right. |
 | `ctrl+b b` | `rexdeck builders` | A chief's triage board for parallel builders in git worktrees. **Needs you**: a return with open questions, decisions or deviations, a builder waiting on a prompt, failing checks, or a PR with no review. **Ready**: only your merge is left. **Working**: a live session is in the worktree. **Silent**: no session and no return for hours. **Clean up**: the worktree can go. With packets, it adds **Not launched** and **Merged**, and `l` launches a packet in a new tab. The detail panel says whose move it is, what the packet is about, the builder session and what its return holds. `p` shows a packet overview (`r` for the raw file), `a` the clean-up view of every worktree on the machine, and `?` every key. The footer shows only the keys that fit the selected card. Opens in a new tab. |
 | `ctrl+b c` | `rexdeck context [pid\|session-id]` | The context and token use of the Claude session in the pane you are in: a verdict on how many more messages fit, what is eating the context (tool results by tool, biggest results, events) and tips you can send to the session. |
 | `ctrl+b m` | `rexdeck hub [name]` (or `cockpit`) | A cockpit for an all-day hub session, showing only what the hub owns. **NEEDS YOU**: the hub asking you something, finished agents it never reported, waiting tasks, and your own open tasks that are overdue, due within 2 days or open 7+ days (the rest fold into "+N more of yours"). **IN PROGRESS**: running agents and active tasks by owner. **DONE TODAY**: finished agents with the first line of their result, tasks done today. Enter opens a task's overview (what, done when, dated history) or an agent's result. Item keys type a message into the hub's pane, pressed twice: `d` done, `w` status, `k` snooze, `t` report an agent (wording from `itemCommands`); `m` opens the hub menu of your config `commands`. The footer shows the selected item's keys; `?` lists them all. Other sessions live on `rexdeck agents`. |
