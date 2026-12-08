@@ -1,16 +1,18 @@
 // rexdeck hub — cockpit for an all-day hub session (a chief that runs many threads at once).
 //   rexdeck hub [name]     name = a key under "hubs" in config.json (default: defaultHub)
 //
-// Three columns: WAITING ON YOU (from the hub's task list / ledger), DELEGATED (every background
-// agent the hub launched today, read from its transcript, with its result one keypress away and a
-// warning when a finished result was never looked at), and ELSEWHERE (other live Claude sessions).
+// Three columns, all about what the hub owns (other Claude sessions live in `rexdeck agents`):
+// NEEDS YOU (the hub asking you something, finished delegated work the hub never reported, waiting
+// task lines, items held for roll-up, then your own open tasks oldest first), IN PROGRESS (running
+// delegated agents and active task lines) and DONE TODAY (agents finished today with the first line
+// of what they found, plus task lines marked done today). Enter opens the full text.
 // A status strip shows the hub's context against its relay line, its tick, quiet mode and relays.
 // Control keys come from the hub's config and are typed into the hub's pane only when it is idle.
 // Read-only except its own "seen" list in the state folder and a snapshot file the hub can read.
 
 import { execFile } from "node:child_process"
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
-import { basename, join } from "node:path"
+import { join } from "node:path"
 import { matchesShortcut, paint, runApp, split, text, truncate, type Frame } from "tui"
 import { expand, HOME, loadConfig, STATE_DIR, type HubConfig } from "../config.ts"
 
@@ -27,9 +29,8 @@ const SEEN_FILE = join(STATE_DIR, `hub-${HUB_KEY}-seen.txt`)
 const SNAPSHOT_FILE = join(STATE_DIR, `hub-${HUB_KEY}.json`)
 
 // ── readers ──────────────────────────────────────────────────────────────────────────────
-type Item = { text: string; meta?: string; source: string }
-type Agent = { id: string; desc: string; type: string; launched: string; finished: boolean; notified: boolean; reported: boolean; seen: boolean; inLedger: boolean; result: string }
-type Peer = { name: string; status: string; waitingFor?: string; ctx: number; pid: number; since: number }
+type Item = { text: string; meta?: string; source: string; added?: string; tag?: string }
+type Agent = { id: string; desc: string; type: string; launched: string; finished: boolean; finishedAt: number; notified: boolean; reported: boolean; seen: boolean; inLedger: boolean; result: string }
 type Session = { pid: number; sessionId: string; name: string; cwd: string; status: string; waitingFor?: string; since: number }
 
 const sh = (cmd: string, args: string[]) => new Promise<string>((res) => execFile(cmd, args, { timeout: 8000, maxBuffer: 8 << 20 }, (e, out) => res(e ? "" : out)))
@@ -80,7 +81,7 @@ const pick = (secs: Record<string, string[]>, names: string[] = []) =>
 /** Pipe task list: "- id | status | owner | area | due … | added … | text". */
 function pipeTasks(text: string) {
   return text.split("\n").map((l) => l.match(/^- (\S+) \| (\w[\w-]*) \| (\w+) \| ([^|]*)\| ([^|]*)\| ([^|]*)\| (.*)$/)).filter(Boolean)
-    .map((m) => ({ id: m![1]!, status: m![2]!, owner: m![3]!, area: m![4]!.trim(), due: m![5]!.replace("due", "").trim(), text: m![7]!.trim() }))
+    .map((m) => ({ id: m![1]!, status: m![2]!, owner: m![3]!, area: m![4]!.trim(), due: m![5]!.replace("due", "").trim(), added: m![6]!.replace("added", "").trim(), text: m![7]!.trim() }))
 }
 
 function findTranscript(sessionId: string): string {
@@ -129,7 +130,7 @@ function delegated(transcript: string, ledgerText: string): Agent[] {
       const o = JSON.parse(l)
       const r = o.toolUseResult
       if (r && typeof r === "object" && r.agentId && !agents.has(r.agentId)) {
-        agents.set(r.agentId, { id: r.agentId, desc: r.description ?? "", type: "", launched: o.timestamp ?? "", finished: r.status === "completed", notified: false, reported: false, seen: false, inLedger: false, result: "" })
+        agents.set(r.agentId, { id: r.agentId, desc: r.description ?? "", type: "", launched: o.timestamp ?? "", finished: r.status === "completed", finishedAt: 0, notified: false, reported: false, seen: false, inLedger: false, result: "" })
       }
     } catch {}
   }
@@ -140,7 +141,11 @@ function delegated(transcript: string, ledgerText: string): Agent[] {
     a.seen = seen.has(a.id)
     a.inLedger = !!ledgerText && (ledgerText.includes(a.id.slice(0, 8)) || (a.desc.length > 12 && ledgerText.includes(a.desc)))
     a.reported = reported.has(a.id) || a.inLedger
-    if (a.finished) a.result = lastAssistantText(join(subdir, `agent-${a.id}.jsonl`))
+    if (a.finished) {
+      const log = join(subdir, `agent-${a.id}.jsonl`)
+      a.result = lastAssistantText(log)
+      try { a.finishedAt = statSync(log).mtimeMs } catch { a.finishedAt = Date.parse(a.launched) || 0 }
+    }
   }
   return [...agents.values()].sort((a, b) => b.launched.localeCompare(a.launched))
 }
@@ -159,13 +164,20 @@ function nextTick(cron: string): number {
   return 0
 }
 
+/** Local calendar date YYYY-MM-DD (not UTC). */
+const today = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`
+const dayStart = (ymd: string) => { const [y, m, d] = ymd.split("-").map(Number); return new Date(y!, m! - 1, d!).getTime() }
+const doneToday = (a: Agent) => a.finished && !!a.finishedAt && today(new Date(a.finishedAt)) === today()
+/** First non-empty line of a result, markdown markers stripped. */
+const firstLine = (t: string) => (t.split("\n").map((l) => l.replace(/^\s*(#+|[-*>]|\d+\.)\s+/, "").replace(/\*\*|__|`/g, "").trim()).find(Boolean) ?? "")
+
 // ── state ────────────────────────────────────────────────────────────────────────────────
-type Col = "waiting" | "delegated" | "elsewhere"
+type Col = "needs" | "progress" | "done"
 const state = {
   hub: undefined as Session | undefined, pane: "", paneSession: "", rexState: "", ctx: { pct: -1, stale: true },
-  kv: {} as Record<string, string>, waiting: [] as Item[], waitingCount: 0, running: [] as Item[], agents: [] as Agent[], peers: [] as Peer[],
-  relay: "", col: "delegated" as Col, cursor: { waiting: 0, delegated: 0, elsewhere: 0 } as Record<Col, number>,
-  reader: null as null | { title: string; lines: string[]; offset: number }, flash: "", flashBad: false, armed: "", armedAt: 0, scanned: 0,
+  kv: {} as Record<string, string>, waiting: [] as Item[], rollup: [] as Item[], yours: [] as Item[], running: [] as Item[], doneTasks: [] as Item[], agents: [] as Agent[],
+  relay: "", col: "needs" as Col, cursor: { needs: 0, progress: 0, done: 0 } as Record<Col, number>,
+  reader: null as null | { title: string; lines: string[]; offset: number; agent?: string }, flash: "", flashBad: false, armed: "", armedAt: 0, scanned: 0,
 }
 
 async function findPane(pid: number) {
@@ -196,29 +208,37 @@ async function scan() {
 
   // Hub state + waiting items.
   const stateText = read(HUB!.state?.path)
-  const waiting: Item[] = [], running: Item[] = [], yours: Item[] = []
+  const waiting: Item[] = [], rollup: Item[] = [], running: Item[] = [], yours: Item[] = [], doneTasks: Item[] = []
   let ledgerText = stateText
   if (HUB!.state?.kind === "kv") {
     state.kv = kv(stateText)
-    for (const p of (state.kv.pending_for_rollup ?? "").split(";;").map((s) => s.trim()).filter(Boolean)) waiting.push({ text: p, source: "held for roll-up" })
+    for (const p of (state.kv.pending_for_rollup ?? "").split(";;").map((s) => s.trim()).filter(Boolean)) rollup.push({ text: p, source: "held for roll-up" })
   } else if (HUB!.state?.kind === "markdown-ledger") {
     state.kv = kv(stateText.match(/^---\n([\s\S]*?)\n---/)?.[1] ?? "")
     const secs = ledgerSections(stateText)
     for (const t of pick(secs, HUB!.sections?.waiting)) waiting.push({ text: t, source: "ledger" })
-    for (const t of pick(secs, HUB!.sections?.running)) running.push({ text: t, source: "ledger" })
+    for (const t of pick(secs, HUB!.sections?.running)) running.push({ text: t, source: "ledger", tag: "ledger" })
   }
   if (HUB!.tasks?.kind === "pipe") {
     const tasksText = read(HUB!.tasks.path)
     ledgerText += "\n" + tasksText
+    const [ymd, md] = [today(), today().slice(5)]
+    const mentionsToday = (s: string) => s.includes(ymd) || new RegExp(`(^|[^\\d-])${md}(?![\\d])`).test(s)
     for (const t of pipeTasks(tasksText)) {
-      if ((HUB!.tasks.waitingStatuses ?? ["waiting"]).includes(t.status)) waiting.push({ text: t.text.split(" Done when:")[0]!, meta: `${t.id} · ${t.owner}${t.due && t.due !== "-" ? " · due " + t.due : ""}`, source: "tasks" })
-      else if (HUB!.tasks.yourOwner && t.owner === HUB!.tasks.yourOwner && (HUB!.tasks.yourStatuses ?? ["open"]).includes(t.status)) yours.push({ text: t.text.split(" Done when:")[0]!, meta: `${t.id} · yours${t.due && t.due !== "-" ? " · due " + t.due : ""}`, source: "tasks" })
-      else if ((HUB!.tasks.activeStatuses ?? ["doing"]).includes(t.status)) running.push({ text: t.text.split(" Done when:")[0]!, meta: `${t.id} · ${t.status} · ${t.owner}`, source: "tasks" })
+      const head = t.text.split(" Done when:")[0]!, due = t.due && t.due !== "-" ? " · due " + t.due : ""
+      const added = /^\d{4}-\d{2}-\d{2}$/.test(t.added) ? t.added : undefined
+      if ((HUB!.tasks.waitingStatuses ?? ["waiting"]).includes(t.status)) waiting.push({ text: head, meta: `${t.id} · ${t.owner}${due}`, source: "tasks", added })
+      else if (HUB!.tasks.yourOwner && t.owner === HUB!.tasks.yourOwner && (HUB!.tasks.yourStatuses ?? ["open"]).includes(t.status)) yours.push({ text: head, meta: `${t.id} · yours${added ? " · open " + ago(dayStart(added)) : ""}${due}`, source: "tasks", added })
+      else if ((HUB!.tasks.activeStatuses ?? ["doing"]).includes(t.status)) running.push({ text: head, meta: `${t.id} · ${t.status}${added ? " · added " + ago(dayStart(added)) + " ago" : ""}${due}`, source: "tasks", added, tag: t.status === "handed-off" ? "handed-off" : t.owner })
+      else if ((HUB!.tasks.doneStatuses ?? ["done"]).includes(t.status) && mentionsToday(t.text)) doneTasks.push({ text: head, meta: `${t.id} · ${t.owner} · done today`, source: "tasks", added, tag: t.owner })
     }
   }
-  state.waiting = [...waiting, ...yours.sort((a, b) => (b.meta ?? "").localeCompare(a.meta ?? ""))]
-  state.waitingCount = waiting.length
+  state.waiting = waiting
+  state.rollup = rollup
+  // Your own tasks, oldest first; undated ones last.
+  state.yours = yours.sort((a, b) => (a.added ?? "9999").localeCompare(b.added ?? "9999"))
   state.running = running
+  state.doneTasks = doneTasks
 
   // Newest relay file's first line.
   if (HUB!.relays?.dir) {
@@ -232,8 +252,6 @@ async function scan() {
   }
 
   state.agents = hub ? delegated(findTranscript(hub.sessionId), ledgerText) : []
-  state.peers = sessions.filter((s) => s.pid !== hub?.pid).map((s) => ({ name: s.name || basename(s.cwd), status: s.status, waitingFor: s.waitingFor, ctx: ctxOf(s.sessionId).pct, pid: s.pid, since: s.since }))
-    .sort((a, b) => Number(b.status === "waiting") - Number(a.status === "waiting") || Number(b.status === "busy") - Number(a.status === "busy") || (a.status === "waiting" ? a.since - b.since : b.since - a.since))
   state.scanned = Date.now()
   alertNew()
 
@@ -244,7 +262,10 @@ async function scan() {
       hub: HUB_KEY, at: new Date().toISOString(), context_pct: state.ctx.pct,
       unreported_results: state.agents.filter((a) => a.finished && !a.reported).map((a) => ({ id: a.id, description: a.desc })),
       running_agents: state.agents.filter((a) => !a.finished).map((a) => ({ id: a.id, description: a.desc })),
-      peers_waiting: state.peers.filter((p) => p.status === "waiting").map((p) => ({ name: p.name, waiting_for: p.waitingFor })),
+      hub_asking: state.rexState === "blocked",
+      waiting_tasks: state.waiting.map((w) => ({ text: w.text, meta: w.meta })),
+      your_open_tasks: state.yours.map((y) => ({ text: y.text, meta: y.meta })),
+      done_today: state.agents.filter(doneToday).map((a) => ({ id: a.id, description: a.desc, first_line: firstLine(a.result) })),
     }, null, 2))
   } catch {}
   app.redraw()
@@ -257,7 +278,6 @@ function alertNew() {
   const now: [string, string][] = []
   const busy = state.rexState === "working" || state.hub?.status === "busy"
   for (const a of state.agents) if (a.finished && !a.reported && !busy) now.push([`agent:${a.id}`, `${HUB!.label} never reported: ${a.desc}`])
-  for (const p of state.peers) if (p.status === "waiting") now.push([`peer:${p.pid}:${p.since}`, `${p.name} is waiting for ${p.waitingFor ?? "you"}`])
   if (state.rexState === "blocked") now.push([`hub:${state.hub?.pid}:blocked`, `${HUB!.label} is asking you something`])
   const fresh = now.filter(([k]) => !alerted.has(k))
   for (const [k] of now) alerted.add(k)
@@ -347,41 +367,24 @@ function view(frame: Frame) {
   if (state.reader) return drawReader(frame, main, foot, s)
 
   // Columns; in a narrow pane, one column at a time with a tab bar (tab / ←→ to switch).
+  const cols = cards()
   const narrow = W < 110
-  let cw: any, cd: any, ce: any
+  const off = { x: -999, y: 0, columns: 0, rows: 0 }
+  let rects: Record<Col, any> = { needs: off, progress: off, done: off }
   if (narrow) {
-    const [bar, body] = split(main, "rows", [1, -1])
-    const off = { x: -999, y: 0, columns: 0, rows: 0 }
-    cw = cd = ce = off
-    if (state.col === "waiting") cw = body; else if (state.col === "delegated") cd = body; else ce = body
-    let bx = 1
-    for (const c of COLS) {
-      const n = c === "waiting" ? state.waiting.length : c === "delegated" ? state.agents.length : state.running.length + state.peers.length
-      const lab = ` ${c === "waiting" ? "WAITING" : c === "delegated" ? "DELEGATED" : "ELSEWHERE"} ${n} `
-      bx = text(frame, bx, bar!.y, lab, s(c === state.col ? C.bg : C.sub, c === state.col ? C.accent : C.bg, { bold: c === state.col })) + 1
-    }
-  } else [cw, , cd, , ce] = split(main, "columns", [-3, 1, -4, 1, -3])
-  const hubBusy = state.rexState === "working" || state.hub?.status === "busy"
-  const lost = (a: Agent) => a.finished && !a.reported && !hubBusy
-  const unseen = state.agents.filter(lost).length
-  column(frame, cw!, "waiting", `WAITING ON YOU · ${state.waitingCount}${state.waiting.length > state.waitingCount ? ` + ${state.waiting.length - state.waitingCount} yours` : ""}`, state.waiting.map((w, i) => ({ glyph: i < state.waitingCount ? "◆" : "◇", color: i < state.waitingCount ? C.amber : C.sub, title: w.text, sub: w.meta ?? w.source })), s)
-  column(frame, cd!, "delegated", `DELEGATED · ${state.agents.length}${unseen ? ` · ⚠ ${unseen} not reported` : ""}`, state.agents.map((a) => {
-    const bad = lost(a), who = HUB!.label
-    return {
-      glyph: !a.finished ? "●" : bad ? "⚠" : a.reported ? "✓" : "◐",
-      color: !a.finished ? C.blue : bad ? C.amber : a.seen ? C.faint : C.green,
-      title: a.desc || a.id,
-      sub: `${a.type || "agent"} · ${a.launched ? ago(Date.parse(a.launched)) + " ago" : ""} · ${!a.finished ? "running" : bad ? `done — ${who} never reported it` : !a.reported ? `done — ${who} is on it` : a.inLedger ? "in ledger" : `${who} reported it${a.seen ? " · you read it" : ""}`}`,
-    }
-  }), s)
-  column(frame, ce!, "elsewhere", `ELSEWHERE · ${state.peers.length}`, [
-    ...state.running.map((r) => ({ glyph: "→", color: C.sub, title: r.text, sub: r.meta ?? "" })),
-    ...state.peers.map((p) => ({
-      glyph: p.status === "waiting" ? "◆" : p.status === "busy" ? "●" : "○",
-      color: p.status === "waiting" ? C.amber : p.status === "busy" ? C.blue : C.faint,
-      title: p.name, sub: `${p.status === "waiting" ? "waiting for " + (p.waitingFor ?? "you") : p.status}${p.since ? " " + ago(p.since) : ""}${p.ctx >= 0 ? ` · ctx ${Math.round(p.ctx)}%` : ""}`,
-    })),
-  ], s)
+    // Tab bar wraps onto more rows when the pane is too narrow for all three names on one line.
+    const tabs = COLS.map((c) => ({ c, lab: ` ${LABEL[c]} ${cols[c].length} ` }))
+    const place: { c: Col; lab: string; x: number; row: number }[] = []
+    let bx = 1, row = 0
+    for (const t of tabs) { if (bx > 1 && bx + t.lab.length > W) { bx = 1; row++ } place.push({ ...t, x: bx, row }); bx += t.lab.length + 1 }
+    const [bar, body] = split(main, "rows", [row + 1, -1])
+    rects[state.col] = body
+    for (const t of place) text(frame, t.x, bar!.y + t.row, t.lab, s(t.c === state.col ? C.bg : C.sub, t.c === state.col ? C.accent : C.bg, { bold: t.c === state.col }))
+  } else { const [a, , b, , c] = split(main, "columns", [-4, 1, -3, 1, -3]); rects = { needs: a, progress: b, done: c } }
+  const lost = cols.needs.filter((c) => c.agent).length
+  column(frame, rects.needs, "needs", `${LABEL.needs} · ${cols.needs.length}${lost ? ` · ⚠ ${lost} not reported` : ""}`, cols.needs, s)
+  column(frame, rects.progress, "progress", `${LABEL.progress} · ${cols.progress.length}`, cols.progress, s)
+  column(frame, rects.done, "done", `${LABEL.done} · ${cols.done.length}`, cols.done, s)
 
   if (detailRow) {
     const dx = text(frame, 1, detail.y, detailRow.glyph + " ", s(detailRow.color, C.bg, { bold: true }))
@@ -394,8 +397,35 @@ function view(frame: Frame) {
   if (state.flash) text(frame, Math.max(help.length + 3, W - state.flash.length - 1), foot.y, truncate(state.flash, Math.max(0, W - help.length - 4)), s(state.flashBad ? C.amber : C.accent, C.bg, { bold: true }))
 }
 
-type Row = { glyph: string; color: number; title: string; sub: string }
+type Row = { glyph: string; color: number; title: string; sub: string; agent?: Agent; item?: Item; jump?: boolean }
 let detailRow: Row | undefined
+const LABEL: Record<Col, string> = { needs: "NEEDS YOU", progress: "IN PROGRESS", done: "DONE TODAY" }
+
+/** One card list per column, built from state; drawing, counts, Enter and x all use it. */
+function cards(): Record<Col, Row[]> {
+  const who = HUB!.label
+  const hubBusy = state.rexState === "working" || state.hub?.status === "busy"
+  const lost = (a: Agent) => a.finished && !a.reported && !hubBusy
+  const agentAge = (a: Agent) => (a.launched ? ago(Date.parse(a.launched)) : "")
+  const needs: Row[] = []
+  if (state.rexState === "blocked") needs.push({ glyph: "◆", color: C.amber, title: `${who} is asking you something`, sub: `${state.hub?.waitingFor ?? "prompt"}${state.hub?.since ? " · " + ago(state.hub.since) : ""} · ⏎ jumps there`, jump: true })
+  for (const a of state.agents.filter(lost)) needs.push({ glyph: "⚠", color: C.amber, title: a.desc || a.id, sub: `${who} never reported it · done ${a.finishedAt ? ago(a.finishedAt) + " ago" : ""} · ${firstLine(a.result) || "no text result"}`, agent: a })
+  for (const w of state.waiting) needs.push({ glyph: "◆", color: C.amber, title: w.text, sub: w.meta ?? w.source, item: w })
+  for (const r of state.rollup) needs.push({ glyph: "◇", color: C.amber, title: r.text, sub: r.source, item: r })
+  for (const y of state.yours) needs.push({ glyph: "◇", color: C.sub, title: y.text, sub: y.meta ?? y.source, item: y })
+  const progress: Row[] = [
+    ...state.agents.filter((a) => !a.finished).map((a) => ({ glyph: "●", color: C.blue, title: a.desc || a.id, sub: `agent · ${a.type || "agent"} · running ${agentAge(a)}`, agent: a })),
+    ...state.running.map((r) => ({ glyph: "→", color: C.sub, title: r.text, sub: `${r.tag ?? r.source} · ${r.meta ?? ""}`, item: r })),
+  ]
+  const done: Row[] = [
+    ...state.agents.filter((a) => (doneToday(a) || (a.finished && !a.reported)) && !lost(a)).map((a) => ({
+      glyph: a.reported ? "✓" : "◐", color: a.seen ? C.faint : C.green, title: a.desc || a.id,
+      sub: `${firstLine(a.result) || "(no text result)"}  ·  ${ago(a.finishedAt)} ago · ${!a.reported ? `${who} is on it` : a.inLedger ? "in ledger" : `${who} reported it`}${a.seen ? " · read" : ""}`, agent: a,
+    })),
+    ...state.doneTasks.map((t) => ({ glyph: "✓", color: C.faint, title: t.text, sub: t.meta ?? "", item: t })),
+  ]
+  return { needs, progress, done }
+}
 function column(frame: Frame, r: { x: number; y: number; columns: number; rows: number }, col: Col, title: string, rows: Row[], s: (fg: number, bg?: number, e?: object) => number) {
   const active = state.col === col
   if (active) detailRow = rows[state.cursor[col]]
@@ -414,7 +444,7 @@ function column(frame: Frame, r: { x: number; y: number; columns: number; rows: 
     text(frame, r.x + 3, y, truncate(row.title, r.columns - 4), s(C.text, bg, { bold: sel }))
     text(frame, r.x + 3, y + 1, truncate(row.sub, r.columns - 4), s(row.color === C.amber ? 0xffcf70 : C.faint, bg, { italic: true }))
   })
-  if (!rows.length) text(frame, r.x + 2, r.y + 2, col === "delegated" ? (state.hub ? "nothing delegated yet" : "hub not running") : "nothing here", s(C.faint, C.panel))
+  if (!rows.length) text(frame, r.x + 2, r.y + 2, !state.hub && col !== "needs" ? "hub not running" : col === "needs" ? "nothing needs you" : "nothing here", s(C.faint, C.panel))
   if (rows.length > fit) text(frame, r.x + r.columns - 10, r.y + r.rows - 1, `${off + 1}-${Math.min(rows.length, off + fit)}/${rows.length}`, s(C.faint, C.panel))
 }
 
@@ -427,31 +457,24 @@ function drawReader(frame: Frame, main: any, foot: any, s: (fg: number, bg?: num
 }
 
 function openSelected() {
-  const i = state.cursor[state.col]
-  if (state.col === "delegated") {
-    const a = state.agents[i]
-    if (!a) return
+  const c = cards()[state.col][state.cursor[state.col]]
+  if (!c) return
+  if (c.jump) return void jumpHub()
+  if (c.agent) {
+    const a = c.agent
     const body = a.finished ? (a.result || "(finished, no text result found)") : "Still running."
-    state.reader = { title: `${a.desc} · ${a.type} · ${a.id}`, lines: wrap(body, 100), offset: 0 }
+    state.reader = { title: `${a.desc} · ${a.type} · ${a.id}`, lines: wrap(body, 100), offset: 0, agent: a.id }
     if (a.finished && !a.seen) { toggleSeen(a.id); a.seen = true }
-  } else if (state.col === "waiting") {
-    const w = state.waiting[i]
-    if (w) state.reader = { title: w.meta ?? w.source, lines: wrap(w.text, 100), offset: 0 }
-  } else {
-    const peers = state.peers, run = state.running
-    if (i < run.length) state.reader = { title: run[i]!.meta ?? "", lines: wrap(run[i]!.text, 100), offset: 0 }
-    else { const p = peers[i - run.length]; if (p) void jumpPid(p.pid) }
-  }
+  } else if (c.item) state.reader = { title: c.item.meta ?? c.item.source, lines: wrap(c.item.text, 100), offset: 0 }
   app.redraw()
 }
 
-async function jumpPid(pid: number) {
-  const p = await findPane(pid)
-  if (!p) return say("pane not found", true)
-  await sh("rex", ["focus", "-s", p.session, p.block]); say("→ jumped")
+function toggleAgent(id?: string) {
+  const a = state.agents.find((x) => x.id === id)
+  if (a) { toggleSeen(a.id); a.seen = seen.has(a.id) }
 }
 
-const COLS: Col[] = ["waiting", "delegated", "elsewhere"]
+const COLS: Col[] = ["needs", "progress", "done"]
 const app = runApp({
   view,
   mouse: true,
@@ -463,11 +486,11 @@ const app = runApp({
       else if (matchesShortcut(key, "up") || key.text === "k") rd.offset = Math.max(0, rd.offset - 1)
       else if (key.name === "mouse" && key.mouse?.action === "scroll-down") rd.offset = Math.min(Math.max(0, rd.lines.length - 3), rd.offset + 3)
       else if (key.name === "mouse" && key.mouse?.action === "scroll-up") rd.offset = Math.max(0, rd.offset - 3)
-      else if (key.text === "x") { const a = state.agents[state.cursor.delegated]; if (a) { toggleSeen(a.id); a.seen = seen.has(a.id) } }
+      else if (key.text === "x") toggleAgent(rd.agent)
       else return false
       return true
     }
-    const n = state.col === "waiting" ? state.waiting.length : state.col === "delegated" ? state.agents.length : state.running.length + state.peers.length
+    const col = cards()[state.col], n = col.length
     if (matchesShortcut(key, "tab")) state.col = COLS[(COLS.indexOf(state.col) + 1) % 3]!
     else if (matchesShortcut(key, "shift+tab")) state.col = COLS[(COLS.indexOf(state.col) + 2) % 3]!
     else if (matchesShortcut(key, "right")) state.col = COLS[Math.min(2, COLS.indexOf(state.col) + 1)]!
@@ -475,7 +498,7 @@ const app = runApp({
     else if (matchesShortcut(key, "down") || key.text === "j") state.cursor[state.col] = Math.min(Math.max(0, n - 1), state.cursor[state.col] + 1)
     else if (matchesShortcut(key, "up") || key.text === "k") state.cursor[state.col] = Math.max(0, state.cursor[state.col] - 1)
     else if (matchesShortcut(key, "enter")) openSelected()
-    else if (key.text === "x" && state.col === "delegated") { const a = state.agents[state.cursor.delegated]; if (a) { toggleSeen(a.id); a.seen = seen.has(a.id) } }
+    else if (key.text === "x") toggleAgent(col[state.cursor[state.col]]?.agent?.id)
     else if (key.text === "h") void jumpHub()
     else if (key.text === "Q") app.exit(0)
     else if (HUB!.commands?.[key.text]) void send(key.text)
