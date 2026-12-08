@@ -8,7 +8,7 @@
 // task lines) and DONE TODAY (agents finished today with the first line of what they found, plus task
 // lines marked done today). Enter opens an overview (tasks) or the full result (agents).
 // A status strip shows the hub's context against its relay line, its tick, quiet mode and relays.
-// Item actions (d done, w status, k snooze, t report) and the hub menu (m) type a message into the
+// Item actions (g hand it to the hub, d done, w status, k snooze, t report) and the hub menu (m) type a message into the
 // hub's pane, pressed twice; the hub does the work. The footer shows the selected item's keys, ? all.
 // Read-only except its own "seen" list in the state folder and a snapshot file the hub can read.
 
@@ -332,7 +332,7 @@ async function send(key: string, msg: string, armId = key) {
   say(`sent "${msg}" to the hub`)
 }
 
-const ITEM_DEFAULTS = { d: "{id} is done, close it", w: "what's the status of {id}?", k: "snooze {id} until tomorrow", t: "report the result of agent {text} ({id})" }
+const ITEM_DEFAULTS = { g: "take {id} from here: work on it now ({text}), and tell me only what you need from me", d: "{id} is done, close it", w: "what's the status of {id}?", k: "snooze {id} until tomorrow", t: "report the result of agent {text} ({id})" }
 const ITEM_KEYS = Object.keys(ITEM_DEFAULTS) as (keyof typeof ITEM_DEFAULTS)[]
 const fill = (tpl: string, id: string, txt: string) => tpl.replaceAll("{id}", id).replaceAll("{text}", txt)
 
@@ -455,7 +455,7 @@ function rowKeys(r?: Row): string {
   if (!r) return "tab column · ↑↓ move"
   if (r.jump) return "⏎/y jump to hub"
   if (r.fold) return state.foldOpen ? "⏎ fold them" : "⏎ show them"
-  if (r.item?.task) return "⏎ overview · d done · w status · k snooze"
+  if (r.item?.task) return "⏎ overview · g hand to hub · d done · w status · k snooze"
   if (r.agent && !r.agent.finished) return "⏎ details"
   if (r.agent && !r.agent.reported) return "⏎ read · t ask to report · x read"
   if (r.agent) return "⏎ read · x read/unread"
@@ -532,6 +532,7 @@ function drawHelp(frame: Frame, main: any, foot: any, s: (fg: number, bg?: numbe
   const lines: [string, string][] = [
     ["tab ←→", "switch column"], ["↑↓ j", "move"],
     ["⏎", "task: overview · agent: read the result · hub asking: jump there · +N more: show/fold"],
+    ["g", "go: hand the task to the hub to work on now (press twice)"],
     ["d", "task done: tells the hub to close it (press twice)"],
     ["w", "ask the hub for the task's status (press twice)"],
     ["k", "snooze the task until tomorrow (press twice)"],

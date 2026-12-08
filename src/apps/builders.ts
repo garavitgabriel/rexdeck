@@ -379,8 +379,11 @@ async function scan() {
 // Items = cards then orphan returns, one list for the cursor.
 type Item = { kind: "card"; card: Card } | { kind: "ret"; ret: Ret }
 // With packets, show only the chief's packets; a toggles every other worktree and orphan return.
-const packetMode = () => state.cards.some((c) => c.packet) && !state.all
-const items = (): Item[] => packetMode() ? state.cards.filter((c) => c.packet).map((card) => ({ kind: "card" as const, card }))
+// A run is finished when every packet in it is merged and its worktrees are gone: it leaves the board.
+const runDone = (run: string) => state.cards.filter((c) => c.packet?.run === run).every((c) => c.bucket === "merged" && !(c.path && existsSync(c.path)))
+const liveCard = (c: Card) => !!c.packet && !runDone(c.packet.run)
+const packetMode = () => PACKET_DIRS.length > 0 && !state.all
+const items = (): Item[] => packetMode() ? state.cards.filter(liveCard).map((card) => ({ kind: "card" as const, card }))
   : [...state.cards.map((card) => ({ kind: "card" as const, card })), ...state.orphans.map((ret) => ({ kind: "ret" as const, ret }))]
 
 function ago(ms: number) {
@@ -399,7 +402,7 @@ function view(frame: Frame) {
   const W = frame.rect.columns
   const s = (fg: number, bg: number = C.bg, extra: object = {}) => frame.styles.style({ fg: hex(fg), bg: hex(bg), ...extra })
   paint(frame, frame.rect, s(C.text))
-  const chiefs = packetMode() ? [...new Map(state.cards.filter((c) => c.packet?.chief).map((c) => [c.packet!.chief, c])).values()] : []
+  const chiefs = packetMode() ? [...new Map(state.cards.filter((c) => liveCard(c) && c.packet?.chief).map((c) => [c.packet!.chief, c])).values()] : []
   const [head, chiefR, rule, main, foot] = split(frame.rect, "rows", [1, chiefs.length ? 1 : 0, 1, -1, 1])
   if (chiefs.length) {
     let cx = text(frame, 1, chiefR.y, " CHIEF ", s(C.bg, C.sub, { bold: true })) + 1
@@ -418,7 +421,7 @@ function view(frame: Frame) {
   // Header pills.
   let x = text(frame, 1, head.y, " BUILDERS ", s(C.bg, 0xffb224, { bold: true })) + 2
   for (const k of ORDER) {
-    const n = state.cards.filter((c) => c.bucket === k && (!packetMode() || c.packet)).length
+    const n = state.cards.filter((c) => c.bucket === k && (!packetMode() || liveCard(c))).length
     if (n) x = text(frame, x, head.y, ` ${B[k]!.glyph} ${n} ${B[k]!.word.toLowerCase()} `, s(B[k]!.color, C.card, { bold: k === "needs" })) + 1
   }
   if (state.orphans.length && !packetMode()) x = text(frame, x, head.y, ` ✉ ${state.orphans.length} returns w/ open items `, s(C.accent, C.card)) + 1
@@ -477,7 +480,7 @@ function view(frame: Frame) {
     if (sel) text(frame, list.x + lw - 0, y, "◂", s(C.accent, bg, { bold: true }))
     state.hit.push({ y, i }, { y: y + 1, i })
   }
-  if (!all.length) text(frame, list.x + 3, list.y + 1, state.loading ? "Scanning worktrees, PRs and returns…" : "No builder worktrees or open returns found.", s(C.sub))
+  if (!all.length) text(frame, list.x + 3, list.y + 1, state.loading ? "Scanning packets, worktrees and returns…" : packetMode() ? "No run in progress. Finished runs leave the board once their worktrees are removed. a = clean-up view." : "No builder worktrees or open returns found.", s(C.sub))
   if (all.length > fit) text(frame, list.x + list.columns - 16, list.y + list.rows - 1, ` ${state.offset + 1}–${Math.min(all.length, state.offset + fit)} of ${all.length} `, s(C.faint, C.card))
 
   // Detail panel: everything the chief would open files to find.
