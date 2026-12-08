@@ -329,6 +329,7 @@ function triage(c: Card) {
   else if (r.length) c.bucket = "needs"
   else if (pr?.state === "OPEN" && pr.checks !== "fail" && !pr.isDraft) { c.bucket = "ready"; r.push(pr.checks === "pending" ? "checks running" : "green · your merge") }
   else if (pr && pr.state !== "OPEN") { c.bucket = "cleanup"; r.push(`PR ${pr.state.toLowerCase()} · remove worktree`) }
+  else if (c.packet && !c.ahead && !c.dirty && !c.session && !c.ret) { c.bucket = "silent"; r.push("launched, but the builder isn't running") }
   else if (!c.ahead && !c.dirty && !c.session) { c.bucket = "cleanup"; r.push("nothing ahead · remove worktree") }
   else if (!c.session && !c.ret && quietH > SILENT_H) { c.bucket = "silent"; r.push(`no session, no return · ${ago(c.lastCommit)}`) }
   if (c.bucket === "working" && r.length === 0) r.push(c.session!.status)
@@ -721,8 +722,12 @@ async function launch() {
   if (Date.now() - armed > 4000) { armed = Date.now(); return flash(`press l again to launch ${p.id} in a new tab`) }
   armed = 0
   const shell = process.env.SHELL || "/bin/zsh"
-  const out = await sh("rex", ["window", "new", p.id, "--", shell, "-lc", `cd ${JSON.stringify(p.repo)} && ${p.launch}; exec ${shell}`])
-  flash(out ? `launched ${p.id} in tab "${p.id}"` : "launch failed — see rex")
+  // --keep-open: if any step of the launch line fails, the tab stays and shows the error.
+  const args = ["window", "new", p.id, "--keep-open", "-c", p.repo]
+  const here = process.env.REX_SESSION || process.env.REX_BLOCK // a block id also names its session
+  if (here) args.push("-s", here)
+  const err = await new Promise<string>((res) => execFile("rex", [...args, "--", shell, "-lc", p.launch], { timeout: 15000 }, (e, _o, se) => res(e ? (se || e.message).trim() : "")))
+  flash(err ? `launch failed — ${err.split("\n")[0]}` : `launched ${p.id} in tab "${p.id}" — if it stops, the tab shows why`)
   setTimeout(() => void scan(), 4000)
 }
 
