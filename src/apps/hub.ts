@@ -3,11 +3,13 @@
 //
 // Three columns, all about what the hub owns (other Claude sessions live in `rexdeck agents`):
 // NEEDS YOU (the hub asking you something, finished delegated work the hub never reported, waiting
-// task lines, items held for roll-up, then your own open tasks oldest first), IN PROGRESS (running
-// delegated agents and active task lines) and DONE TODAY (agents finished today with the first line
-// of what they found, plus task lines marked done today). Enter opens the full text.
+// task lines, items held for roll-up, then your own open tasks that are overdue, due within 2 days or
+// open 7+ days; the rest fold into "+N more of yours"), IN PROGRESS (running delegated agents and active
+// task lines) and DONE TODAY (agents finished today with the first line of what they found, plus task
+// lines marked done today). Enter opens an overview (tasks) or the full result (agents).
 // A status strip shows the hub's context against its relay line, its tick, quiet mode and relays.
-// Control keys come from the hub's config and are typed into the hub's pane only when it is idle.
+// Item actions (d done, w status, k snooze, t report) and the hub menu (m) type a message into the
+// hub's pane, pressed twice; the hub does the work. The footer shows the selected item's keys, ? all.
 // Read-only except its own "seen" list in the state folder and a snapshot file the hub can read.
 
 import { execFile } from "node:child_process"
@@ -29,7 +31,8 @@ const SEEN_FILE = join(STATE_DIR, `hub-${HUB_KEY}-seen.txt`)
 const SNAPSHOT_FILE = join(STATE_DIR, `hub-${HUB_KEY}.json`)
 
 // ── readers ──────────────────────────────────────────────────────────────────────────────
-type Item = { text: string; meta?: string; source: string; added?: string; tag?: string }
+type Task = { id: string; status: string; owner: string; area: string; due: string; added: string; text: string }
+type Item = { text: string; meta?: string; source: string; added?: string; tag?: string; task?: Task }
 type Agent = { id: string; desc: string; type: string; launched: string; finished: boolean; finishedAt: number; notified: boolean; reported: boolean; seen: boolean; inLedger: boolean; result: string }
 type Session = { pid: number; sessionId: string; name: string; cwd: string; status: string; waitingFor?: string; since: number }
 
@@ -79,7 +82,7 @@ const pick = (secs: Record<string, string[]>, names: string[] = []) =>
   Object.entries(secs).filter(([h]) => names.some((n) => h.includes(n.toLowerCase()))).flatMap(([, v]) => v)
 
 /** Pipe task list: "- id | status | owner | area | due … | added … | text". */
-function pipeTasks(text: string) {
+function pipeTasks(text: string): Task[] {
   return text.split("\n").map((l) => l.match(/^- (\S+) \| (\w[\w-]*) \| (\w+) \| ([^|]*)\| ([^|]*)\| ([^|]*)\| (.*)$/)).filter(Boolean)
     .map((m) => ({ id: m![1]!, status: m![2]!, owner: m![3]!, area: m![4]!.trim(), due: m![5]!.replace("due", "").trim(), added: m![6]!.replace("added", "").trim(), text: m![7]!.trim() }))
 }
@@ -170,6 +173,24 @@ const dayStart = (ymd: string) => { const [y, m, d] = ymd.split("-").map(Number)
 const doneToday = (a: Agent) => a.finished && !!a.finishedAt && today(new Date(a.finishedAt)) === today()
 /** First non-empty line of a result, markdown markers stripped. */
 const firstLine = (t: string) => (t.split("\n").map((l) => l.replace(/^\s*(#+|[-*>]|\d+\.)\s+/, "").replace(/\*\*|__|`/g, "").trim()).find(Boolean) ?? "")
+const isDate = (s?: string) => !!s && /^\d{4}-\d{2}-\d{2}$/.test(s)
+/** Whole days from today to a YYYY-MM-DD date (negative = in the past). */
+const daysFrom = (ymd: string) => Math.round((dayStart(ymd) - dayStart(today())) / 86400e3)
+
+/** A task line's text: "What … Done when: … — 12-01 note — 12-03 note". */
+function taskParts(text: string) {
+  const [body = "", ...notes] = text.split(" — ")
+  const at = body.indexOf(" Done when:")
+  return { what: (at < 0 ? body : body.slice(0, at)).trim(), doneWhen: at < 0 ? "" : body.slice(at + " Done when:".length).trim(), notes: notes.map((n) => n.trim()).filter(Boolean) }
+}
+
+/** An own task stays in NEEDS YOU when it is overdue, due within 2 days, or open 7+ days; the rest fold. */
+function yoursUrgent(y: Item) {
+  const t = y.task
+  if (!t) return true
+  if (isDate(t.due) && daysFrom(t.due) <= 2) return true
+  return isDate(y.added) && daysFrom(y.added!) <= -7
+}
 
 // ── state ────────────────────────────────────────────────────────────────────────────────
 type Col = "needs" | "progress" | "done"
@@ -177,7 +198,9 @@ const state = {
   hub: undefined as Session | undefined, pane: "", paneSession: "", rexState: "", ctx: { pct: -1, stale: true },
   kv: {} as Record<string, string>, waiting: [] as Item[], rollup: [] as Item[], yours: [] as Item[], running: [] as Item[], doneTasks: [] as Item[], agents: [] as Agent[],
   relay: "", col: "needs" as Col, cursor: { needs: 0, progress: 0, done: 0 } as Record<Col, number>,
-  reader: null as null | { title: string; lines: string[]; offset: number; agent?: string }, flash: "", flashBad: false, armed: "", armedAt: 0, scanned: 0,
+  reader: null as null | { title: string; lines: string[]; offset: number; agent?: string }, flash: "", flashBad: false, flashAt: 0, armed: "", armedAt: 0, scanned: 0,
+  /** "+N more of yours" expanded; hub menu (m) open; key overlay (?) open. */
+  foldOpen: false, menu: false, help: false,
 }
 
 async function findPane(pid: number) {
@@ -225,12 +248,12 @@ async function scan() {
     const [ymd, md] = [today(), today().slice(5)]
     const mentionsToday = (s: string) => s.includes(ymd) || new RegExp(`(^|[^\\d-])${md}(?![\\d])`).test(s)
     for (const t of pipeTasks(tasksText)) {
-      const head = t.text.split(" Done when:")[0]!, due = t.due && t.due !== "-" ? " · due " + t.due : ""
+      const head = taskParts(t.text).what, due = t.due && t.due !== "-" ? " · due " + t.due : ""
       const added = /^\d{4}-\d{2}-\d{2}$/.test(t.added) ? t.added : undefined
-      if ((HUB!.tasks.waitingStatuses ?? ["waiting"]).includes(t.status)) waiting.push({ text: head, meta: `${t.id} · ${t.owner}${due}`, source: "tasks", added })
-      else if (HUB!.tasks.yourOwner && t.owner === HUB!.tasks.yourOwner && (HUB!.tasks.yourStatuses ?? ["open"]).includes(t.status)) yours.push({ text: head, meta: `${t.id} · yours${added ? " · open " + ago(dayStart(added)) : ""}${due}`, source: "tasks", added })
-      else if ((HUB!.tasks.activeStatuses ?? ["doing"]).includes(t.status)) running.push({ text: head, meta: `${t.id} · ${t.status}${added ? " · added " + ago(dayStart(added)) + " ago" : ""}${due}`, source: "tasks", added, tag: t.status === "handed-off" ? "handed-off" : t.owner })
-      else if ((HUB!.tasks.doneStatuses ?? ["done"]).includes(t.status) && mentionsToday(t.text)) doneTasks.push({ text: head, meta: `${t.id} · ${t.owner} · done today`, source: "tasks", added, tag: t.owner })
+      if ((HUB!.tasks.waitingStatuses ?? ["waiting"]).includes(t.status)) waiting.push({ text: head, meta: `${t.id} · ${t.owner}${due}`, source: "tasks", added, task: t })
+      else if (HUB!.tasks.yourOwner && t.owner === HUB!.tasks.yourOwner && (HUB!.tasks.yourStatuses ?? ["open"]).includes(t.status)) yours.push({ text: head, meta: `${t.id} · yours${added ? " · open " + ago(dayStart(added)) : ""}${due}`, source: "tasks", added, task: t })
+      else if ((HUB!.tasks.activeStatuses ?? ["doing"]).includes(t.status)) running.push({ text: head, meta: `${t.id} · ${t.status}${added ? " · added " + ago(dayStart(added)) + " ago" : ""}${due}`, source: "tasks", added, tag: t.status === "handed-off" ? "handed-off" : t.owner, task: t })
+      else if ((HUB!.tasks.doneStatuses ?? ["done"]).includes(t.status) && mentionsToday(t.text)) doneTasks.push({ text: head, meta: `${t.id} · ${t.owner} · done today`, source: "tasks", added, tag: t.owner, task: t })
     }
   }
   state.waiting = waiting
@@ -286,22 +309,40 @@ function alertNew() {
 }
 
 // ── controls ─────────────────────────────────────────────────────────────────────────────
-function say(m: string, bad = false) { state.flash = m; state.flashBad = bad; app.redraw() }
+function say(m: string, bad = false) { state.flash = m; state.flashBad = bad; state.flashAt = Date.now(); app.redraw() }
 
-async function send(key: string) {
-  const c = HUB!.commands?.[key]
-  if (!c) return
-  if (!state.pane) return say("hub's pane not found in Rex", true)
-  if (state.rexState === "blocked") { await sh("rex", ["focus", "-s", state.paneSession, state.pane]); return say("hub is asking you something — jumped there", true) }
-  if (state.armed !== key || Date.now() - state.armedAt > 4000) {
-    state.armed = key; state.armedAt = Date.now()
-    return say(`press ${key} again to send "${c.send}"${state.rexState === "working" ? " (hub is busy — it will queue)" : ""}`, true)
+/** Type `msg` into the hub's pane. The first press of `key` arms (armId says for what); the second sends. */
+async function send(key: string, msg: string, armId = key) {
+  if (state.pane && state.rexState === "blocked") { await sh("rex", ["focus", "-s", state.paneSession, state.pane]); return say("hub is asking you something — jumped there", true) }
+  if (state.armed !== armId || Date.now() - state.armedAt > 4000) {
+    state.armed = armId; state.armedAt = Date.now()
+    return say(`press ${key} again to send "${msg}"${state.rexState === "working" ? " (hub is busy — it will queue)" : ""}`, true)
   }
   state.armed = ""
-  await sh("rex", ["send", "-s", state.paneSession, "-b", state.pane, c.send])
+  if (!state.pane) return say("hub's pane not found in Rex — nothing sent", true)
+  await sh("rex", ["send", "-s", state.paneSession, "-b", state.pane, msg])
   await new Promise((r) => setTimeout(r, 300))
   await sh("rex", ["send-key", "-s", state.paneSession, "-b", state.pane, "Enter"])
-  say(`sent "${c.send}" to the hub`)
+  say(`sent "${msg}" to the hub`)
+}
+
+const ITEM_DEFAULTS = { d: "{id} is done, close it", w: "what's the status of {id}?", k: "snooze {id} until tomorrow", t: "report the result of agent {text} ({id})" }
+const ITEM_KEYS = Object.keys(ITEM_DEFAULTS) as (keyof typeof ITEM_DEFAULTS)[]
+const fill = (tpl: string, id: string, txt: string) => tpl.replaceAll("{id}", id).replaceAll("{text}", txt)
+
+/** d / w / k on a task card, t on a finished agent card, y on "hub asking". */
+function itemAction(k: string, row?: Row) {
+  if (k === "y") return row?.jump || state.rexState === "blocked" ? void jumpHub() : say("the hub isn't asking you anything", true)
+  const key = k as keyof typeof ITEM_DEFAULTS
+  const tpl = HUB!.itemCommands?.[key] ?? ITEM_DEFAULTS[key]
+  if (key === "t") {
+    const a = row?.agent
+    if (!a?.finished) return say("t works on a finished agent", true)
+    return void send(key, fill(tpl, a.id, a.desc || a.id), `t:${a.id}`)
+  }
+  const t = row?.item?.task
+  if (!t) return say(`${key} works on a task`, true)
+  void send(key, fill(tpl, t.id, taskParts(t.text).what), `${key}:${t.id}`)
 }
 
 async function jumpHub() {
@@ -365,6 +406,7 @@ function view(frame: Frame) {
   text(frame, 0, rule.y, "─".repeat(W), s(C.rule))
 
   if (state.reader) return drawReader(frame, main, foot, s)
+  if (state.help) return drawHelp(frame, main, foot, s)
 
   // Columns; in a narrow pane, one column at a time with a tab bar (tab / ←→ to switch).
   const cols = cards()
@@ -390,14 +432,29 @@ function view(frame: Frame) {
     const dx = text(frame, 1, detail.y, detailRow.glyph + " ", s(detailRow.color, C.bg, { bold: true }))
     text(frame, dx, detail.y, truncate(`${detailRow.title}  —  ${detailRow.sub}`, W - dx - 1), s(C.sub))
   }
+  const help = state.menu
+    ? `HUB MENU  ${Object.entries(HUB!.commands ?? {}).map(([k, c]) => `${k} ${c.label}`).join(" · ") || "(no commands in config)"}  ·  press a key twice to send · esc close`
+    : `${rowKeys(detailRow)}  ·  m hub menu · ? keys`
   detailRow = undefined
-  const keys = Object.entries(HUB!.commands ?? {}).map(([k, c]) => `${k} ${c.label}`).join("  ")
-  const help = `tab column  ↑↓ move  ⏎ open  x read/unread  h jump to hub  ${keys}  Q quit`
-  text(frame, 1, foot.y, truncate(help, W - 2), s(C.faint))
-  if (state.flash) text(frame, Math.max(help.length + 3, W - state.flash.length - 1), foot.y, truncate(state.flash, Math.max(0, W - help.length - 4)), s(state.flashBad ? C.amber : C.accent, C.bg, { bold: true }))
+  // A fresh message (e.g. "press d again …") leads the footer for a few seconds; the keys follow it.
+  const flash = state.flash && Date.now() - state.flashAt < 6000 ? state.flash : ""
+  const fx = flash ? text(frame, 1, foot.y, truncate(flash, W - 2), s(state.flashBad ? C.amber : C.accent, C.bg, { bold: true })) + 3 : 1
+  if (fx < W - 4) text(frame, fx, foot.y, truncate(help, W - fx - 1), s(state.menu ? C.accent : C.faint, C.bg, { bold: state.menu }))
 }
 
-type Row = { glyph: string; color: number; title: string; sub: string; agent?: Agent; item?: Item; jump?: boolean }
+type Row = { glyph: string; color: number; title: string; sub: string; agent?: Agent; item?: Item; jump?: boolean; fold?: boolean }
+
+/** The footer's keys for the selected card. */
+function rowKeys(r?: Row): string {
+  if (!r) return "tab column · ↑↓ move"
+  if (r.jump) return "⏎/y jump to hub"
+  if (r.fold) return state.foldOpen ? "⏎ fold them" : "⏎ show them"
+  if (r.item?.task) return "⏎ overview · d done · w status · k snooze"
+  if (r.agent && !r.agent.finished) return "⏎ details"
+  if (r.agent && !r.agent.reported) return "⏎ read · t ask to report · x read"
+  if (r.agent) return "⏎ read · x read/unread"
+  return "⏎ open"
+}
 let detailRow: Row | undefined
 const LABEL: Record<Col, string> = { needs: "NEEDS YOU", progress: "IN PROGRESS", done: "DONE TODAY" }
 
@@ -412,7 +469,13 @@ function cards(): Record<Col, Row[]> {
   for (const a of state.agents.filter(lost)) needs.push({ glyph: "⚠", color: C.amber, title: a.desc || a.id, sub: `${who} never reported it · done ${a.finishedAt ? ago(a.finishedAt) + " ago" : ""} · ${firstLine(a.result) || "no text result"}`, agent: a })
   for (const w of state.waiting) needs.push({ glyph: "◆", color: C.amber, title: w.text, sub: w.meta ?? w.source, item: w })
   for (const r of state.rollup) needs.push({ glyph: "◇", color: C.amber, title: r.text, sub: r.source, item: r })
-  for (const y of state.yours) needs.push({ glyph: "◇", color: C.sub, title: y.text, sub: y.meta ?? y.source, item: y })
+  const own = (y: Item): Row => ({ glyph: "◇", color: C.sub, title: y.text, sub: y.meta ?? y.source, item: y })
+  const later = state.yours.filter((y) => !yoursUrgent(y))
+  for (const y of state.yours.filter(yoursUrgent)) needs.push(own(y))
+  if (later.length) {
+    needs.push({ glyph: state.foldOpen ? "▾" : "▸", color: C.faint, title: `+${later.length} more of yours`, sub: `not due within 2 days, open under 7 days · ⏎ ${state.foldOpen ? "fold" : "show"}`, fold: true })
+    if (state.foldOpen) needs.push(...later.map(own))
+  }
   const progress: Row[] = [
     ...state.agents.filter((a) => !a.finished).map((a) => ({ glyph: "●", color: C.blue, title: a.desc || a.id, sub: `agent · ${a.type || "agent"} · running ${agentAge(a)}`, agent: a })),
     ...state.running.map((r) => ({ glyph: "→", color: C.sub, title: r.text, sub: `${r.tag ?? r.source} · ${r.meta ?? ""}`, item: r })),
@@ -456,10 +519,57 @@ function drawReader(frame: Frame, main: any, foot: any, s: (fg: number, bg?: num
   text(frame, 1, foot.y, `↑↓ scroll  x mark read  esc back   ${rd.offset + 1}/${rd.lines.length}`, s(C.faint))
 }
 
+function drawHelp(frame: Frame, main: any, foot: any, s: (fg: number, bg?: number, e?: object) => number) {
+  paint(frame, main, s(C.text, C.panel))
+  text(frame, main.x + 2, main.y, "KEYS", s(C.accent, C.panel, { bold: true }))
+  const menu = Object.entries(HUB!.commands ?? {}).map(([k, c]) => `${k} ${c.label}`).join(", ") || "none configured"
+  const lines: [string, string][] = [
+    ["tab ←→", "switch column"], ["↑↓ j", "move"],
+    ["⏎", "task: overview · agent: read the result · hub asking: jump there · +N more: show/fold"],
+    ["d", "task done: tells the hub to close it (press twice)"],
+    ["w", "ask the hub for the task's status (press twice)"],
+    ["k", "snooze the task until tomorrow (press twice)"],
+    ["t", "ask the hub to report a finished agent's result (press twice)"],
+    ["y", "jump to the hub when it is asking you something"],
+    ["x", "mark an agent's result read / unread"],
+    ["h", "jump to the hub"],
+    ["m", `hub menu (${menu}): then the command's key twice; esc closes`],
+    ["?", "this list"], ["Q", "quit"],
+  ]
+  lines.slice(0, Math.max(0, main.rows - 2)).forEach(([k, d], i) => {
+    text(frame, main.x + 2, main.y + 2 + i, k, s(C.amber, C.panel, { bold: true }))
+    text(frame, main.x + 12, main.y + 2 + i, truncate(d, main.columns - 14), s(C.text, C.panel))
+  })
+  text(frame, 1, foot.y, "any key closes", s(C.faint))
+}
+
+/** Overview of a task line: fields, What, Done when, dated history, and what is still waiting. */
+function taskOverview(t: Task): string[] {
+  const { what, doneWhen, notes } = taskParts(t.text)
+  const age = isDate(t.added) ? ` (${-daysFrom(t.added)}d ago)` : ""
+  const due = isDate(t.due) ? `${t.due} (${daysFrom(t.due) < 0 ? `${-daysFrom(t.due)}d overdue` : daysFrom(t.due) === 0 ? "today" : `in ${daysFrom(t.due)}d`})` : t.due || "-"
+  const ind = (l: string) => "  " + l
+  const w = Math.max(30, Math.min(100, (process.stdout.columns || 100) - 6))
+  return [
+    `id ${t.id}  ·  owner ${t.owner}  ·  status ${t.status}${t.area ? `  ·  area ${t.area}` : ""}`,
+    `due ${due}  ·  added ${t.added || "-"}${age}`,
+    "",
+    "What", ...wrap(what, w - 2).map(ind),
+    "",
+    "Done when", ...(doneWhen ? wrap(doneWhen, w - 2) : ["(not written)"]).map(ind),
+    "",
+    "History", ...(notes.length ? notes.flatMap((n) => wrap(n, w - 4).map((l, i) => (i ? "    " : "  • ") + l)) : [ind("(no notes)")]),
+    "",
+    ...wrap(`Still waiting on you: ${notes.at(-1) ?? "nothing recorded yet"}`, w),
+  ]
+}
+
 function openSelected() {
   const c = cards()[state.col][state.cursor[state.col]]
   if (!c) return
   if (c.jump) return void jumpHub()
+  if (c.fold) { state.foldOpen = !state.foldOpen; return app.redraw() }
+  if (c.item?.task) { state.reader = { title: `${c.item.task.id} · ${c.item.text}`, lines: taskOverview(c.item.task), offset: 0 }; return app.redraw() }
   if (c.agent) {
     const a = c.agent
     const body = a.finished ? (a.result || "(finished, no text result found)") : "Still running."
@@ -490,18 +600,27 @@ const app = runApp({
       else return false
       return true
     }
-    const col = cards()[state.col], n = col.length
+    if (state.help) { state.help = false; return true }
+    if (state.menu) {
+      const c = HUB!.commands?.[key.text]
+      if (c) { void send(key.text, c.send, `m:${key.text}`); return true }
+      state.menu = false
+      if (matchesShortcut(key, "escape") || key.text === "m") return true
+    }
+    const col = cards()[state.col], n = col.length, row = col[state.cursor[state.col]]
     if (matchesShortcut(key, "tab")) state.col = COLS[(COLS.indexOf(state.col) + 1) % 3]!
     else if (matchesShortcut(key, "shift+tab")) state.col = COLS[(COLS.indexOf(state.col) + 2) % 3]!
     else if (matchesShortcut(key, "right")) state.col = COLS[Math.min(2, COLS.indexOf(state.col) + 1)]!
     else if (matchesShortcut(key, "left")) state.col = COLS[Math.max(0, COLS.indexOf(state.col) - 1)]!
     else if (matchesShortcut(key, "down") || key.text === "j") state.cursor[state.col] = Math.min(Math.max(0, n - 1), state.cursor[state.col] + 1)
-    else if (matchesShortcut(key, "up") || key.text === "k") state.cursor[state.col] = Math.max(0, state.cursor[state.col] - 1)
+    else if (matchesShortcut(key, "up")) state.cursor[state.col] = Math.max(0, state.cursor[state.col] - 1)
     else if (matchesShortcut(key, "enter")) openSelected()
-    else if (key.text === "x") toggleAgent(col[state.cursor[state.col]]?.agent?.id)
+    else if (key.text === "x") toggleAgent(row?.agent?.id)
     else if (key.text === "h") void jumpHub()
     else if (key.text === "Q") app.exit(0)
-    else if (HUB!.commands?.[key.text]) void send(key.text)
+    else if (key.text === "?") state.help = true
+    else if (key.text === "m") { state.menu = true; state.armed = "" }
+    else if (key.text && (ITEM_KEYS as string[]).includes(key.text) || key.text === "y") itemAction(key.text!, row)
     else return false
     return true
   },
