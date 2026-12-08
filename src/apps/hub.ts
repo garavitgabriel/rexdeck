@@ -418,7 +418,7 @@ function cards(): Record<Col, Row[]> {
     ...state.running.map((r) => ({ glyph: "→", color: C.sub, title: r.text, sub: `${r.tag ?? r.source} · ${r.meta ?? ""}`, item: r })),
   ]
   const done: Row[] = [
-    ...state.agents.filter((a) => doneToday(a) && !lost(a)).map((a) => ({
+    ...state.agents.filter((a) => (doneToday(a) || (a.finished && !a.reported)) && !lost(a)).map((a) => ({
       glyph: a.reported ? "✓" : "◐", color: a.seen ? C.faint : C.green, title: a.desc || a.id,
       sub: `${firstLine(a.result) || "(no text result)"}  ·  ${ago(a.finishedAt)} ago · ${!a.reported ? `${who} is on it` : a.inLedger ? "in ledger" : `${who} reported it`}${a.seen ? " · read" : ""}`, agent: a,
     })),
