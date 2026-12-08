@@ -93,6 +93,7 @@ A hub is a long-running chief session. Each key under `hubs` is one hub; `defaul
 | `returns` | Folders of builder returns, as for `builders`. |
 | `relayAt` | `[warn, urgent]` context percentages for the hub's gauge. |
 | `commands` | Keys typed into the hub's pane when it is idle, for example `{ "s": { "label": "status", "send": "/hub status" } }`. |
+| `itemCommands` | Text the cockpit types into the hub for the selected item (press the key twice): `d` done, `w` status, `k` snooze, `t` report an agent result. `{id}` and `{text}` are filled in. Defaults: `"{id} is done, close it"`, `"what's the status of {id}?"`, `"snooze {id} until tomorrow"`, `"report the result of agent {text} ({id})"`. |
 
 ## Try it on demo data
 
