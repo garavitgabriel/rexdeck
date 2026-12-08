@@ -123,7 +123,10 @@ function loadReturns(): Ret[] {
   return out.sort((a, b) => b.at - a.at)
 }
 
-const PACKET_DIRS = (opt("--packets").length ? opt("--packets") : CFG.packets ?? []).map(expand).filter(existsSync)
+const PACKETS_CONFIGURED = (opt("--packets").length ? opt("--packets") : CFG.packets ?? []).map(expand)
+// Packets live on the machine where the chief writes them. A configured folder that doesn't exist here still
+// means "this board follows packets", so another machine shows "no run in progress", not every old worktree.
+const PACKET_DIRS = PACKETS_CONFIGURED.filter(existsSync)
 async function loadPackets(): Promise<Packet[]> {
   const out: Packet[] = []
   for (const dir of PACKET_DIRS) {
@@ -369,7 +372,7 @@ async function scan() {
   // A return is superseded when a newer return exists for the same branch (the chief already answered it).
   const newest = new Map<string, string>()
   for (const r of returns) if (r.branch && !newest.has(r.branch)) newest.set(r.branch, r.file) // returns are newest-first
-  state.orphans = returns.filter((r) => !used.has(r.file) && !handled.has(r.file) && (!r.branch || newest.get(r.branch) === r.file) && (r.open.length || r.decisions.length) && Date.now() - r.at < RECENT_DAYS * 86400e3).slice(0, 20)
+  state.orphans = returns.filter((r) => !r.packet /* a packet's return belongs to its run and chief */ && !used.has(r.file) && !handled.has(r.file) && (!r.branch || newest.get(r.branch) === r.file) && (r.open.length || r.decisions.length) && Date.now() - r.at < RECENT_DAYS * 86400e3).slice(0, 20)
   state.cards = cards.sort((a, b) => Number(!!b.packet) - Number(!!a.packet) || ORDER.indexOf(a.bucket) - ORDER.indexOf(b.bucket) || (a.packet?.id ?? "").localeCompare(b.packet?.id ?? "") || b.lastCommit - a.lastCommit)
   state.repos = [...new Set([...pRepos, ...repos])]
   state.loading = false
@@ -383,7 +386,7 @@ type Item = { kind: "card"; card: Card } | { kind: "ret"; ret: Ret }
 // A run is finished when every packet in it is merged and its worktrees are gone: it leaves the board.
 const runDone = (run: string) => state.cards.filter((c) => c.packet?.run === run).every((c) => c.bucket === "merged" && !(c.path && existsSync(c.path)))
 const liveCard = (c: Card) => !!c.packet && !runDone(c.packet.run)
-const packetMode = () => PACKET_DIRS.length > 0 && !state.all
+const packetMode = () => PACKETS_CONFIGURED.length > 0 && !state.all
 const items = (): Item[] => packetMode() ? state.cards.filter(liveCard).map((card) => ({ kind: "card" as const, card }))
   : [...state.cards.map((card) => ({ kind: "card" as const, card })), ...state.orphans.map((ret) => ({ kind: "ret" as const, ret }))]
 
