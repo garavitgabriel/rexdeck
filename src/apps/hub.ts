@@ -56,6 +56,14 @@ function liveSessions(): Session[] {
   return out
 }
 
+/** Task ids the ledger says were closed: "closed f82c07ce + 130eabda", "Closed 599a33e9, 2a38240f and 1a2b3c4d". */
+function ledgerClosedIds(text: string): Set<string> {
+  const ids = new Set<string>()
+  for (const m of text.matchAll(/\b(?:closed|completed)\s+((?:[0-9a-f]{8}\b(?:\s*(?:\+|,|&|and)\s*)?)+)/gi))
+    for (const id of m[1]!.match(/[0-9a-f]{8}/gi) ?? []) ids.add(id.toLowerCase())
+  return ids
+}
+
 function ctxOf(sessionId: string): { pct: number; stale: boolean } {
   const v = read(join(HOME, ".claude/.ctx", sessionId)).trim().split(/\s+/)
   if (v.length < 3) return { pct: -1, stale: true }
@@ -257,8 +265,15 @@ async function scan() {
     ledgerText += "\n" + tasksText
     const [ymd, md] = [today(), today().slice(5)]
     const mentionsToday = (s: string) => s.includes(ymd) || new RegExp(`(^|[^\\d-])${md}(?![\\d])`).test(s)
+    // The snapshot is rewritten only when the hub grooms; a session that closes a task in between writes
+    // "closed <id> + <id>" in the ledger. Trust that line, so the card leaves NEEDS YOU without waiting for the groom.
+    const closedInLedger = HUB!.state?.kind === "markdown-ledger" ? ledgerClosedIds(stateText) : new Set<string>()
     for (const t of pipeTasks(tasksText)) {
       const head = taskParts(t.text).what, due = t.due && t.due !== "-" ? " · due " + t.due : ""
+      if (!(HUB!.tasks.doneStatuses ?? ["done"]).includes(t.status) && closedInLedger.has(t.id.toLowerCase())) {
+        doneTasks.push({ text: head, meta: `${t.id} · ${t.owner} · closed (ledger; task list not regroomed yet)`, source: "tasks", tag: t.owner, task: t })
+        continue
+      }
       const added = /^\d{4}-\d{2}-\d{2}$/.test(t.added) ? t.added : undefined
       if ((HUB!.tasks.waitingStatuses ?? ["waiting"]).includes(t.status)) waiting.push({ text: head, meta: `${t.id} · ${t.owner}${due}`, source: "tasks", added, task: t })
       else if (HUB!.tasks.yourOwner && t.owner === HUB!.tasks.yourOwner && (HUB!.tasks.yourStatuses ?? ["open"]).includes(t.status)) yours.push({ text: head, meta: `${t.id} · yours${added ? " · open " + ago(dayStart(added)) : ""}${due}`, source: "tasks", added, task: t })
