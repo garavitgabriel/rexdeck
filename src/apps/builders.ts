@@ -31,7 +31,7 @@ const hex = (n?: number) => (n === undefined ? undefined : (`#${n.toString(16).p
 
 import { expand, loadConfig, opt, STATE_DIR } from "../config.ts"
 import { loadPackets as readPackets, readReturns, stem, type Packet as SharedPacket } from "../packets.ts"
-import { chiefPackets, liveStatus, resolveSession } from "../chief.ts"
+import { chiefPackets, liveStatus, resolveSession, touchedFiles } from "../chief.ts"
 import { sessionColor } from "../session-color.ts"
 const HOME = homedir()
 const CFG = loadConfig().builders
@@ -41,7 +41,7 @@ const RECENT_DAYS = Number(opt("--days")[0] ?? CFG.days)
 
 // ── data ─────────────────────────────────────────────────────────────────────────────────
 type Packet = SharedPacket & { about: string }
-type Ret = { file: string; title: string; branch: string; packet: string; repo: string; at: number; open: string[]; decisions: string[]; deviations: string[] }
+type Ret = { file: string; title: string; branch: string; packet: string; repo: string; at: number; open: string[]; gaps: string[]; decisions: string[]; deviations: string[] }
 type PR = { number: number; state: string; isDraft: boolean; reviewDecision: string; baseRefName: string; url: string; title: string; checks: "pass" | "fail" | "pending" | "none"; updatedAt: string }
 type Card = {
   bucket: "needs" | "goaldone" | "ready" | "working" | "silent" | "cleanup" | "quiet" | "notlaunched" | "merged"
@@ -69,11 +69,18 @@ async function discoverRepos(): Promise<string[]> {
   return out.sort()
 }
 
-function section(body: string, heading: RegExp): string[] {
-  const m = body.split(/^## /m).find((s) => heading.test(s.split("\n")[0] ?? ""))
-  if (!m) return []
-  return m.split("\n").slice(1).map((l) => l.trim()).filter((l) => /^[-*\d]/.test(l) && !/^[-*]\s*(none|n\/a|—|-)\.?$/i.test(l))
-    .map((l) => l.replace(/^[-*]\s*|\d+\.\s*/, "").replace(/\*\*/g, ""))
+// Builders title a return's sections in their own words ("Gaps / open", "Decisions (say them if asked)",
+// "Unilateral calls"), so headings are matched by meaning. Only questions stop the run (NEEDS YOU); open gaps,
+// decisions and deviations are notes to read while reviewing.
+const QUESTION_H = /question|for gabriel|needs? (you|gabriel)|to decide|blocked on/i
+const GAPS_H = /\bopen\b|\bgaps?\b|unverified|not (fixed|proven|verified)|watch for|follow.?ups?|caveats?|\brisks?\b/i
+const DECISION_H = /decision|unilateral|\bcalls?\b/i
+
+/** Top-level bullets under every "## " heading matching `heading` (and not `not`). Sub-bullets belong to their parent. */
+function section(body: string, heading: RegExp, not?: RegExp): string[] {
+  return body.split(/^## /m).slice(1).filter((s) => { const h = s.split("\n")[0] ?? ""; return heading.test(h) && !not?.test(h) })
+    .flatMap((m) => m.split("\n").slice(1).filter((l) => /^([-*]\s|\d+\.\s)/.test(l) && !/^[-*]\s*(none|n\/a|—|-)\.?$/i.test(l.trim()))
+      .map((l) => l.trim().replace(/^[-*]\s*|^\d+\.\s*/, "").replace(/\*\*/g, "")))
 }
 
 /** The raw lines under a "## Heading" (up to the next "## "), without the heading. */
@@ -119,7 +126,7 @@ function loadReturns(): Ret[] {
       if (at < cutoff && opt("--returns").length === 0 && out.length > 400) continue
       out.push({
         file: p, title: (get("title") || f).replace(/^Builder return —\s*/i, ""), branch: get("branch"), packet: get("packet"), repo: get("repo") || get("origin_project"), at,
-        open: section(raw, /open questions/i), decisions: section(raw, /unilateral/i), deviations: section(raw, /deviation/i),
+        open: section(raw, QUESTION_H), gaps: section(raw, GAPS_H, QUESTION_H), decisions: section(raw, DECISION_H), deviations: section(raw, /deviation/i),
       })
     }
   }
@@ -286,7 +293,7 @@ function nextMove(c: Card): { say: string; color: number } {
     case "cleanup": return { say: "remove the worktree (nothing left in it)", color: 0x9aa3ae }
     case "ready": return { say: "merge it — o opens the PR (checks green)", color: green }
     case "goaldone": {
-      const notes = (c.ret?.decisions.length ?? 0) + (c.ret?.deviations.length ?? 0)
+      const notes = (c.ret?.gaps.length ?? 0) + (c.ret?.decisions.length ?? 0) + (c.ret?.deviations.length ?? 0)
       return { say: `goal done — ${notes ? "skim its notes (e), " : ""}${c.pr?.state === "OPEN" ? "review the diff and merge (o opens the PR)" : "review the branch and open a PR"}`, color: green }
     }
   }
@@ -298,6 +305,12 @@ function nextMove(c: Card): { say: string; color: number } {
   return { say: c.reasons[0] ?? "—", color: 0x9aa3ae }
 }
 
+/** "1 question · 4 open · 7 decisions · 3 deviations", nonzero parts only. */
+function retCounts(r: Ret) {
+  const p = (k: number, w: string, pl = w + "s") => k ? `${k} ${k > 1 ? pl : w}` : ""
+  return [p(r.open.length, "question"), r.gaps.length ? `${r.gaps.length} open` : "", p(r.decisions.length, "decision"), p(r.deviations.length, "deviation")].filter(Boolean).join(" · ") || "clean"
+}
+
 function triage(c: Card) {
   const r = c.reasons
   if (c.bucket === "notlaunched") { r.push(c.packet?.launch ? "ready to launch · l launches it" : "no worktree yet · paste its launch line"); return }
@@ -305,10 +318,10 @@ function triage(c: Card) {
   if (c.bucket === "silent" && !(c.path && existsSync(c.path))) return // work on a branch with no worktree (set in scanRepo)
   if (c.packet && c.ret && !handled.has(c.ret.file)) {
     if (c.session?.status === "waiting") r.push(`builder waiting for ${c.session.waitingFor ?? "you"}`)
-    const n = c.ret.open.length + c.ret.decisions.length + c.ret.deviations.length
+    const n = c.ret.open.length + c.ret.gaps.length + c.ret.decisions.length + c.ret.deviations.length
     const q = c.ret.open.length, failing = c.pr?.state === "OPEN" && c.pr.checks === "fail"
     const prNote = c.pr?.state === "OPEN" ? ` · PR #${c.pr.number} ${failing ? "checks failing" : c.pr.checks === "pending" ? "checks running" : "green"}` : ""
-    r.push(`${q || c.session?.status === "busy" ? "returned" : "goal done"} · ${n ? `${q} questions, ${c.ret.decisions.length} decisions, ${c.ret.deviations.length} deviations` : "clean"}${prNote}`)
+    r.push(`${q || c.session?.status === "busy" ? "returned" : "goal done"} · ${n ? retCounts(c.ret) : "clean"}${prNote}`)
     // Only a question, a builder waiting on a prompt or failing checks need you. Decisions and deviations are notes
     // to read while reviewing, so a return without questions is a finished goal: yours to review and merge.
     c.bucket = c.session?.status === "busy" ? "working" : c.session?.status === "waiting" || q || failing ? "needs" : "goaldone"
@@ -378,7 +391,9 @@ async function scan() {
   // A return that names a loaded packet belongs to that packet's card; one whose packet isn't loaded (too old, not
   // a builder packet, another chief's) still surfaces here when it has open items.
   const claimed = (r: Ret) => !!r.packet && packets.some((p) => p.id === r.packet || stem(r.packet) === p.run)
-  state.orphans = returns.filter((r) => !claimed(r) && !(CHIEF_OF && r.packet) && !used.has(r.file) && !handled.has(r.file) && (!r.branch || newest.get(r.branch) === r.file) && (r.open.length || r.decisions.length) && Date.now() - r.at < RECENT_DAYS * 86400e3).slice(0, 20)
+  // On one chief's board, an unclaimed return shows only if that chief read or wrote it.
+  const chiefSaw = CHIEF ? touchedFiles(CHIEF.transcript) : undefined
+  state.orphans = returns.filter((r) => !claimed(r) && !(CHIEF_OF && (r.packet || !chiefSaw?.has(basename(r.file)))) && !used.has(r.file) && !handled.has(r.file) && (!r.branch || newest.get(r.branch) === r.file) && (r.open.length || r.decisions.length) && Date.now() - r.at < RECENT_DAYS * 86400e3).slice(0, 20)
   state.cards = cards.sort((a, b) => Number(!!b.packet) - Number(!!a.packet) || ORDER.indexOf(a.bucket) - ORDER.indexOf(b.bucket) || (a.packet?.id ?? "").localeCompare(b.packet?.id ?? "") || b.lastCommit - a.lastCommit)
   state.repos = [...new Set([...pRepos, ...repos])]
   state.loading = false
@@ -503,7 +518,7 @@ function view(frame: Frame) {
       const cx = text(frame, list.x + 3, y, " ✉ RETURN ", s(C.accent, bg, { bold: true })) + 1
       text(frame, cx, y, truncate(r.title, lw - cx - 10), s(C.text, bg, { bold: true }))
       text(frame, list.x + lw - 9, y, ago(r.at).padStart(8), s(C.faint, bg))
-      const why = [r.open.length && `${r.open.length} open q`, r.decisions.length && `${r.decisions.length} decisions`, r.deviations.length && `${r.deviations.length} deviations`].filter(Boolean).join(" · ")
+      const why = retCounts(r)
       text(frame, list.x + 5, y + 1, truncate(`${r.repo || "—"}  ${why}`, lw - 6), s(0xffcf70, bg, { italic: true }))
     }
     if (sel) text(frame, list.x + lw - 0, y, "◂", s(C.accent, bg, { bold: true }))
@@ -550,11 +565,12 @@ function view(frame: Frame) {
       line("Builder", builder, sess ? 0x52a8ff : C.faint)
       const r = c.ret
       const n = (k: number, w: string) => `${k} ${w}${k === 1 ? "" : "s"}`
-      line("Return", r ? `returned ${ago(r.at)} · ${n(r.open.length, "question")} · ${n(r.decisions.length, "decision")} · ${n(r.deviations.length, "deviation")} · e to read` : "none yet", r ? C.text : C.faint)
+      line("Return", r ? `returned ${ago(r.at)} · ${retCounts(r)} · e to read` : "none yet", r ? C.text : C.faint)
       // Commits only when they need attention: uncommitted work, or commits with nobody reporting on them.
       if (c.dirty || (c.ahead && !c.ret && !c.session)) line("Commits", `${c.ahead} ahead of main · ${c.dirty} uncommitted · last ${ago(c.lastCommit)}`, 0xffcf70)
       if (c.pr) line("PR", `#${c.pr.number} ${c.pr.state.toLowerCase()}${c.pr.isDraft ? " draft" : ""} · checks ${c.pr.checks} · review ${c.pr.reviewDecision?.toLowerCase() || "none"} · base ${c.pr.baseRefName}`)
       list2("Open questions", c.ret?.open ?? [], 0xffb224)
+      list2("Open (known gaps)", c.ret?.gaps ?? [], 0xffcf70)
       list2("Unilateral decisions", c.ret?.decisions ?? [], 0xffcf70)
       list2("Deviations", c.ret?.deviations ?? [], C.sub)
     } else if (it?.kind === "ret") {
@@ -566,6 +582,7 @@ function view(frame: Frame) {
       line("file", basename(r.file), C.sub)
       line("returned", ago(r.at))
       list2("Open questions", r.open, 0xffb224)
+      list2("Open (known gaps)", r.gaps, 0xffcf70)
       list2("Unilateral decisions", r.decisions, 0xffcf70)
       list2("Deviations", r.deviations, C.sub)
     }
