@@ -365,9 +365,9 @@ async function relayTo(s: Session, msg: string) {
   say(`typed into ${s.name || "pid " + s.pid}, not sent: add to it there and press Enter`)
 }
 
-const ITEM_DEFAULTS = { g: "take {id} from here: work on it now ({text}), and tell me only what you need from me", d: "{id} is done, close it", w: "what's the status of {id}?", k: "snooze {id} until tomorrow", t: "report the result of agent {text} ({id})" }
+const ITEM_DEFAULTS = { g: "take {id} from here: work on it now ({text}), and tell me only what you need from me", d: "I think {id} is done ({text}). Check for evidence first: if nothing says it is unfinished, close it. If something does, do not close it and tell me what is missing", w: "what's the status of {id}?", k: "snooze {id} until tomorrow", t: "report the result of agent {text} ({id})" }
 // g and w on a ledger line (an item with no task id): the line's own text is the subject.
-const LEDGER_DEFAULTS = { lg: "take this ledger item from here and work on it now: {text}. Tell me only what you need from me", lw: "what's the status of this ledger item: {text}?", ld: "this ledger item is done, take it off the list: {text}", lk: "snooze this ledger item until tomorrow: {text}" }
+const LEDGER_DEFAULTS = { lg: "take this ledger item from here and work on it now: {text}. Tell me only what you need from me", lw: "what's the status of this ledger item: {text}?", ld: "I think this ledger item is done: {text}. Check for evidence first: if nothing says it is unfinished, take it off the list. If something does, leave it and tell me what is missing", lk: "snooze this ledger item until tomorrow: {text}" }
 const ITEM_KEYS = Object.keys(ITEM_DEFAULTS) as (keyof typeof ITEM_DEFAULTS)[]
 const fill = (tpl: string, id: string, txt: string) => tpl.replaceAll("{id}", id).replaceAll("{text}", txt)
 
@@ -596,7 +596,7 @@ function drawHelp(frame: Frame, main: any, foot: any, s: (fg: number, bg?: numbe
     ["⏎", "task: overview · agent: read the result · hub asking: jump there · +N more: show/fold"],
     ["g", "go: type the task (or ledger line) into the hub's prompt and jump there; add to it, press Enter (press twice)"],
     ["s", "hand the task (or ledger line) to another session: pick one, it is typed there (not sent)"],
-    ["d", "task done: tells the hub to close it (press twice)"],
+    ["d", "done: the hub checks for evidence it is unfinished, then closes it or tells you what is missing (press twice)"],
     ["w", "ask the hub for the task's status (press twice)"],
     ["k", "snooze the task until tomorrow (press twice)"],
     ["t", "ask the hub to report a finished agent's result (press twice)"],
