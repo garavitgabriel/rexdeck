@@ -7,9 +7,9 @@
 // handled-returns list in the state folder.
 //
 // One card per builder worktree, triaged:
-//   NEEDS YOU  return has open questions / unilateral decisions / deviations · PR checks failing ·
-//              PR open with no review · PR based on a branch other than main
-//   READY      PR open, checks green, reviewed → only your merge left
+//   NEEDS YOU  return has open questions · builder waiting on a prompt · PR checks failing ·
+//              pushed after its review verdict · PR based on a branch other than main
+//   READY      PR open, checks green → only your merge left ("no review on record" is a note, not a block)
 //   WORKING    a live Claude session is running in the worktree
 //   SILENT     work in the worktree, no live session, no return, quiet for > --hours
 //   CLEAN UP   PR merged/closed, or nothing ahead and clean → worktree can go
@@ -238,12 +238,12 @@ async function scanRepo(repo: string, sessions: Map<string, any>, returns: Ret[]
     for (const p of JSON.parse(prsRaw || "[]")) if (!prs.has(p.headRefName)) prs.set(p.headRefName, { ...p, checks: checksOf(p.statusCheckRollup) })
   } catch {}
   const packetCards: Card[] = await Promise.all(packets.map(async (p) => {
-    const w = wts.find((x) => x.branch === p.branch) ?? wts.find((x) => p.worktree && x.path === p.worktree)
-    const ret = returns.find((r) => r.packet === p.id) ?? returns.find((r) => p.notes && (stem(r.packet || "") === p.run || stem(r.file) === p.run) && (!r.branch || r.branch === p.branch)) ?? returns.find((r) => r.branch === p.branch)
+    const w = wts.find((x) => x.branch === p.branch) ?? wts.find((x) => samePath(x.path, p.worktree))
+    const ret = returns.find((r) => r.packet === p.id || stem(r.packet || "") === p.id) ?? returns.find((r) => p.notes && (stem(r.packet || "") === p.run || stem(r.file) === p.run) && (!r.branch || r.branch === p.branch)) ?? returns.find((r) => r.branch === p.branch)
     if (w) {
       const c: Card = { ...(await cardFor(w)), packet: p, ret, chief: chiefFor(p) }
       // Merged into main while the worktree still exists: done, the worktree can go.
-      if (c.ahead === 0 && c.dirty === 0 && c.ret && (await ok("git", ["merge-base", "--is-ancestor", p.branch, main], repo))) { c.bucket = "merged"; c.reasons.push("merged into main · worktree can go") }
+      if (c.ahead === 0 && c.dirty === 0 && c.ret && (await ok("git", ["merge-base", "--is-ancestor", "HEAD", main], w.path))) { c.bucket = "merged"; c.reasons.push(c.session ? "returned · nothing left here · exit its session, then the worktree can go" : "merged into main · worktree can go") }
       return c
     }
     const exists = (await sh("git", ["rev-parse", "--verify", "-q", `refs/heads/${p.branch}`], repo)).trim()
@@ -327,6 +327,14 @@ function triage(c: Card) {
     c.bucket = c.session?.status === "busy" ? "working" : c.session?.status === "waiting" || q || failing ? "needs" : "goaldone"
     return
   }
+  // Returned and already handled (a chief read it): the goal is done even if the builder's session is still open.
+  // Its work may sit in another repo (the return says where), so "no commits here" is not "not started".
+  if (c.packet && c.ret && c.session?.status !== "waiting" && c.session?.status !== "busy" && !c.ahead && !c.dirty && c.pr?.state !== "OPEN") {
+    c.bucket = "cleanup"
+    r.push(c.session ? "returned · handled · exit its session, then the worktree can go" : "returned · handled · worktree can go")
+    return
+  }
+  const returned = !!(c.packet && c.ret)
   if (c.session?.status === "waiting") r.push(`builder waiting for ${c.session.waitingFor ?? "you"}`)
   const live = c.ahead > 0 || c.dirty > 0 || c.pr?.state === "OPEN" || !!c.session
   if (c.ret && (!live || Date.now() - c.ret.at > RECENT_DAYS * 86400e3 || handled.has(c.ret.file))) c.ret = undefined
@@ -334,10 +342,13 @@ function triage(c: Card) {
   if (c.ret?.decisions.length) r.push(`${c.ret.decisions.length} unilateral decision${c.ret.decisions.length > 1 ? "s" : ""}`)
   if (c.ret?.deviations.length) r.push(`${c.ret.deviations.length} deviation${c.ret.deviations.length > 1 ? "s" : ""}`)
   const pr = c.pr
+  let noVerdict = false
   if (pr?.state === "OPEN") {
     if (pr.checks === "fail") r.push("checks failing")
     const v = verdicts.find((f) => f.text.includes(`/pull/${pr.number}`) || f.text.includes(c.branch))
-    if (!pr.reviewDecision && !v) r.push("no review verdict")
+    // No review on record is a note, not a block: GitHub won't let the author review their own PR, and a chief's
+    // in-session review leaves nothing GitHub can see. It reads on the READY card; a review file still clears it.
+    if (!pr.reviewDecision && !v) noVerdict = true
     else if (v && Date.parse(pr.updatedAt) > v.at + 60e3) r.push("pushed after verdict — re-check")
     if (pr.baseRefName && !/^(main|master)$/.test(pr.baseRefName)) r.push(`stacked on ${pr.baseRefName}`)
   }
@@ -345,18 +356,25 @@ function triage(c: Card) {
   if (c.session?.status === "waiting") c.bucket = "needs"
   else if (c.session?.status === "busy") c.bucket = "working"
   else if (r.length) c.bucket = "needs"
-  else if (pr?.state === "OPEN" && pr.checks !== "fail" && !pr.isDraft) { c.bucket = "ready"; r.push(pr.checks === "pending" ? "checks running" : "green · your merge") }
+  else if (pr?.state === "OPEN" && pr.checks !== "fail" && !pr.isDraft) { c.bucket = "ready"; r.push((pr.checks === "pending" ? "checks running" : "green · your merge") + (noVerdict ? " · no review on record" : "")) }
   else if (pr && pr.state !== "OPEN") { c.bucket = "cleanup"; r.push(`PR ${pr.state.toLowerCase()} · remove worktree`) }
   else if (c.packet && !c.ahead && !c.dirty && !c.session && !c.ret) { c.bucket = "silent"; r.push("launched, but the builder isn't running") }
   else if (!c.ahead && !c.dirty && !c.session) { c.bucket = "cleanup"; r.push("nothing ahead · remove worktree") }
   else if (!c.session && !c.ret && quietH > SILENT_H) { c.bucket = "silent"; r.push(`no session, no return · ${ago(c.lastCommit)}`) }
   if (c.bucket === "working" && r.length === 0) r.push(c.session!.status)
   if (c.packet && c.bucket === "quiet") {
-    if (c.session) r.push(`started · ${c.session.status}${c.session.since ? " for " + ago(c.session.since).replace(" ago", "") : ""} · no return yet`)
+    if (c.session && returned) r.push(`returned · handled · session still ${c.session.status}`)
+    else if (c.session) r.push(`started · ${c.session.status}${c.session.since ? " for " + ago(c.session.since).replace(" ago", "") : ""} · no return yet`)
     else { c.bucket = "silent"; r.push(`builder closed without a return · last commit ${ago(c.lastCommit)}`) }
   }
 }
 
+// Same folder, however the path is spelled (case on a case-insensitive disk, symlinks): compare the files themselves.
+const samePath = (a: string, b: string) => {
+  if (!a || !b) return false
+  if (a === b) return true
+  try { const x = statSync(a), y = statSync(b); return x.ino === y.ino && x.dev === y.dev } catch { return false }
+}
 const ORDER = ["needs", "working", "goaldone", "ready", "silent", "notlaunched", "quiet", "cleanup", "merged"] as const
 const B: Record<string, { word: string; color: number; glyph: string }> = {
   needs: { word: "NEEDS YOU", color: 0xffb224, glyph: "◆" },
@@ -622,7 +640,7 @@ const CARD_HELP: [string, string][] = [
   ["◆ NEEDS YOU", "the builder asks you something: a question in its return, a prompt it is waiting on, or failing checks"],
   ["● WORKING", "the builder's session is running; nothing to do"],
   ["✓ GOAL DONE", "returned with no questions: skim its notes (e), review the diff and merge (o)"],
-  ["✓ READY", "PR open and green, no return: your merge"],
+  ["✓ READY", "PR open and green, no return: your merge (\"no review on record\" is only a note)"],
   ["◌ SILENT", "work but no running builder and no return: restart it (l) or review the branch"],
   ["◌ NOT LAUNCHED", "packet written, no worktree yet: l launches it"],
   ["✓ MERGED", "done; close-run cleans up its worktree and branch"],
