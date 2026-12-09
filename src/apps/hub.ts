@@ -367,7 +367,7 @@ async function relayTo(s: Session, msg: string) {
 
 const ITEM_DEFAULTS = { g: "take {id} from here: work on it now ({text}), and tell me only what you need from me", d: "{id} is done, close it", w: "what's the status of {id}?", k: "snooze {id} until tomorrow", t: "report the result of agent {text} ({id})" }
 // g and w on a ledger line (an item with no task id): the line's own text is the subject.
-const LEDGER_DEFAULTS = { lg: "take this ledger item from here and work on it now: {text}. Tell me only what you need from me", lw: "what's the status of this ledger item: {text}?" }
+const LEDGER_DEFAULTS = { lg: "take this ledger item from here and work on it now: {text}. Tell me only what you need from me", lw: "what's the status of this ledger item: {text}?", ld: "this ledger item is done, take it off the list: {text}", lk: "snooze this ledger item until tomorrow: {text}" }
 const ITEM_KEYS = Object.keys(ITEM_DEFAULTS) as (keyof typeof ITEM_DEFAULTS)[]
 const fill = (tpl: string, id: string, txt: string) => tpl.replaceAll("{id}", id).replaceAll("{text}", txt)
 
@@ -382,12 +382,12 @@ function itemAction(k: string, row?: Row) {
     return void send(key, fill(tpl, a.id, a.desc || a.id), `t:${a.id}`)
   }
   const t = row?.item?.task
-  if (!t && row?.item?.text && (key === "g" || key === "w")) {
-    const lk = key === "g" ? "lg" : "lw"
+  if (!t && row?.item?.text && (key === "g" || key === "w" || key === "d" || key === "k")) {
+    const lk = `l${key}` as keyof typeof LEDGER_DEFAULTS
     const short = row.item.text.length > 60 ? row.item.text.slice(0, 57) + "…" : row.item.text
     return void send(key, fill(HUB!.itemCommands?.[lk] ?? LEDGER_DEFAULTS[lk], short, row.item.text), `${key}:ledger:${row.item.text.slice(0, 40)}`)
   }
-  if (!t) return say(`${key} works on a task${row?.item ? " (g and w also work on a ledger line)" : ""}`, true)
+  if (!t) return say(`${key} works on a task or a ledger line`, true)
   void send(key, fill(tpl, t.id, taskParts(t.text).what), `${key}:${t.id}`)
 }
 
@@ -498,7 +498,7 @@ function rowKeys(r?: Row): string {
   if (r.jump) return "⏎/y jump to hub"
   if (r.fold) return state.foldOpen ? "⏎ fold them" : "⏎ show them"
   if (r.item?.task) return "⏎ overview · g hand to hub · s to another session · d done · w status · k snooze"
-  if (r.item) return "⏎ open · g hand to hub · s to another session · w status"
+  if (r.item) return "⏎ open · g hand to hub · s to another session · d done · w status · k snooze"
   if (r.agent && !r.agent.finished) return "⏎ details"
   if (r.agent && !r.agent.reported) return "⏎ read · t ask to report · x read"
   if (r.agent) return "⏎ read · x read/unread"
