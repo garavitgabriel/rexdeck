@@ -13,6 +13,7 @@ view() { # name, text that must appear, args…
 }
 view hub "NEEDS YOU" hub atlas
 view builders "NOT LAUNCHED" builders
+view builders-notes "shop-docs-search" builders
 view context "CONTEXT" context c3e5a7b9-0000-4000-8000-000000000003
 if command -v rex >/dev/null 2>&1; then view agents "agents" agents; else echo "skip  agents (rex not installed)"; fi
 sh examples/demo.sh --stop >/dev/null

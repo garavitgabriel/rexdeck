@@ -27,7 +27,11 @@ rexdeck keys        # adds ctrl+b a/b/c/m to Rex's init.lua (a backup is written
 rexdeck doctor      # checks node, rex, gh and your config
 ```
 
-`rexdeck keys --remove` takes the bindings out again. `rexdeck keys --prefix ctrl+a` uses another prefix.
+`rexdeck keys --remove` takes the bindings out again. `rexdeck keys --prefix ctrl+a` uses another prefix. More keys come from config `"keys"`; `"{block}"` in a key's `args` is the pane the key was pressed in. A chief's own builders board on `ctrl+b shift+c`:
+
+```json
+"keys": { "shift+c": { "view": "builders", "open": "right", "size": 50, "args": ["--chief-of", "{block}"] } }
+```
 
 ## The four views
 
@@ -53,7 +57,7 @@ Each view opens next to the pane you pressed the key in. Inside any view, press 
 3. **Watch**: cards go NOT LAUNCHED → WORKING → NEEDS YOU (a permission prompt, or a return with questions). The YOUR MOVE line says what to do; ⏎ jumps to the builder, `c` to the chief.
 4. **Review**: the builder writes a return file (and can message the chief directly). `e` reads it; `x` marks it handled.
 5. **Merge**: the chief merges. The card turns MERGED.
-6. **Close**: `rexdeck close-run <run>` (or `--chief "<name>"`) removes each worktree and branch that is merged, clean and has no session running, marks its packet `status: closed`, and keeps and explains everything else. `--dry-run` shows what it would do. The finished run then leaves the board.
+6. **Close**: `rexdeck close-run <run>` (or `--chief "<name>"`, or `--chief-of self` from inside the chief's own session) removes each worktree and branch that is merged (an ancestor of main, or its PR was merged, which covers squash merges), clean and has no session running, marks its packet closed, and keeps and explains everything else. A packet that was never launched stays open. `--dry-run` shows what it would do. The finished run then leaves the board.
 
 ## Config
 
@@ -73,6 +77,8 @@ Settings live in `~/.config/rexdeck/config.json`, or in the file `$REXDECK_CONFI
 
 Command-line flags override these: `--repo PATH`, `--returns DIR`, `--packets DIR`, `--hours N`, `--days N`, `--every SECONDS`.
 
+**One chief's board.** `rexdeck builders --chief-of TARGET` shows only one chief's packets, with that chief's name and status on the CHIEF row. `TARGET` is a Rex block, a pid, a Claude session id or `self`. A packet is the chief's when the session's own tool calls named the packet or one of its returns (read from its transcript, so it survives renaming the session), or when the packet's `chief:`/`from:` line contains the session's name without a trailing relay number (`"Shop Chief 2"` matches `Shop Chief`), which covers a fresh session that has not touched anything yet. With no match it shows every packet and says so. Bind it to a key with `"args": ["--chief-of", "{block}"]` (see Install above).
+
 ### Packets
 
 A packet is a markdown file a chief writes for one builder: one task, one branch. It sits in a folder inside the repo, one subfolder per run (for example `packets/r1/02-search-index.md`). Its frontmatter joins it to the builder's worktree, session and return:
@@ -91,6 +97,18 @@ launch: git worktree add ../shop-wt/r1-02-search-index -b r1/02-search-index && 
 ```
 
 `launch` is the shell line `l` runs in a new Rex tab. The `# heading` becomes the card's title.
+
+**Notes packets.** Packets can also live in one flat notes folder outside the repos, beside the builders' returns (for example a notes vault's `handoffs/` folder that serves every repo). A configured packets folder that also holds return files is read this way. Such a packet names its repo in `repo:`, `repos:` or `target_project:` (a path, `owner/name`, or a folder name under `scanRoot`), and its values may carry notes, as a person writes them:
+
+```md
+---
+from: Shop Chief ("Shop Chief")
+repo: ~/code/shop (worktree ../shop-wt/r2-docs, the launch line makes it)
+branches: r2/docs (shop), r2/docs (shop-web)
+---
+```
+
+A one-word parenthesis names the repo a branch belongs to; any other parenthesis is a note. What the packet leaves out comes from its return (`branch`, `origin_cwd` for the worktree, `origin_project` for the repo). Only notes packets from the last `days` count, each one is its own run, `main` is never a builder branch, and closing one is recorded in the state folder (`closed-packets.txt`): notes are never edited.
 
 A **return file** is what a builder writes when it finishes: markdown with frontmatter (`title`, `returned_at`, `branch`, `packet`, `repo`) and sections named `## Open questions`, `## Unilateral decisions` and `## Deviations`. Bullets under those headings are what make a card say "needs you". A `none` bullet counts as empty.
 

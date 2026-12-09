@@ -30,6 +30,8 @@ import { matchesShortcut, runApp, split, text, paint, truncate, type Frame } fro
 const hex = (n?: number) => (n === undefined ? undefined : (`#${n.toString(16).padStart(6, "0")}` as `#${string}`))
 
 import { expand, loadConfig, opt, STATE_DIR } from "../config.ts"
+import { loadPackets as readPackets, readReturns, stem, type Packet as SharedPacket } from "../packets.ts"
+import { chiefPackets, liveStatus, resolveSession } from "../chief.ts"
 const HOME = homedir()
 const CFG = loadConfig().builders
 const RETURNS = opt("--returns").length ? opt("--returns").map((p) => resolve(p)) : CFG.returns
@@ -37,7 +39,7 @@ const SILENT_H = Number(opt("--hours")[0] ?? CFG.silentHours)
 const RECENT_DAYS = Number(opt("--days")[0] ?? CFG.days)
 
 // ── data ─────────────────────────────────────────────────────────────────────────────────
-type Packet = { id: string; file: string; title: string; run: string; branch: string; worktree: string; chief: string; status: string; repo: string; launch: string; about: string }
+type Packet = SharedPacket & { about: string }
 type Ret = { file: string; title: string; branch: string; packet: string; repo: string; at: number; open: string[]; decisions: string[]; deviations: string[] }
 type PR = { number: number; state: string; isDraft: boolean; reviewDecision: string; baseRefName: string; url: string; title: string; checks: "pass" | "fail" | "pending" | "none"; updatedAt: string }
 type Card = {
@@ -127,30 +129,18 @@ const PACKETS_CONFIGURED = (opt("--packets").length ? opt("--packets") : CFG.pac
 // Packets live on the machine where the chief writes them. A configured folder that doesn't exist here still
 // means "this board follows packets", so another machine shows "no run in progress", not every old worktree.
 const PACKET_DIRS = PACKETS_CONFIGURED.filter(existsSync)
+// --chief-of BLOCK|PID|SESSION|self: only the packets of the chief session in that pane (see chief.ts).
+const CHIEF_OF = opt("--chief-of")[0]
+const CHIEF = CHIEF_OF ? resolveSession(CHIEF_OF) : undefined
+let chiefNote = ""
 async function loadPackets(): Promise<Packet[]> {
-  const out: Packet[] = []
-  for (const dir of PACKET_DIRS) {
-    const repo = (await sh("git", ["rev-parse", "--show-toplevel"], dir)).trim()
-    const files: string[] = []
-    for (const e of readdirSync(dir, { withFileTypes: true })) {
-      if (e.isFile() && e.name.endsWith(".md") && !/^readme/i.test(e.name)) files.push(join(dir, e.name))
-      if (e.isDirectory() && e.name !== "returns") for (const f of readdirSync(join(dir, e.name))) if (f.endsWith(".md") && !/^readme/i.test(f)) files.push(join(dir, e.name, f))
-    }
-    for (const f of files) {
-      const raw = readFileSync(f, "utf8")
-      const fm = raw.match(/^---\n([\s\S]*?)\n---/)?.[1]
-      if (!fm) continue
-      const get = (k: string) => fm.match(new RegExp(`^${k}:\\s*(.*)$`, "m"))?.[1]?.trim().replace(/^["']|["']$/g, "") ?? ""
-      if (!get("branch")) continue
-      const wt = get("worktree")
-      out.push({
-        id: get("packet") || basename(f, ".md"), file: f, title: raw.match(/^# (.*)$/m)?.[1] ?? basename(f, ".md"), run: get("run") || basename(dirname(f)),
-        branch: get("branch"), worktree: wt ? resolve(repo || dir, expand(wt)) : "", chief: get("chief"), status: get("status"), repo: repo || dir, launch: get("launch"),
-        about: firstSentence(sectionText(raw, /^why\b/i).join(" ")),
-      })
-    }
-  }
-  return out.sort((a, b) => a.run.localeCompare(b.run) || a.id.localeCompare(b.id))
+  const all = readPackets(PACKET_DIRS, readReturns(RETURNS)).map((p) => ({ ...p, about: firstSentence(sectionText(p.raw, /^(why|goal|context)\b/i).join(" ")) }))
+  if (!CHIEF_OF) return all
+  if (!CHIEF) { chiefNote = `no Claude session found for ${CHIEF_OF}; showing every packet`; return all }
+  const mine = chiefPackets(CHIEF, all)
+  const name = liveStatus(CHIEF).name || CHIEF.sessionId.slice(0, 8)
+  chiefNote = mine.packets.length ? "" : `no packets found for "${name}" yet; showing every packet`
+  return mine.packets.length ? mine.packets : all
 }
 
 const SESSION_COLORS: Record<string, number> = { red: 0xff6b6b, blue: 0x5fa8ff, green: 0x5fd38d, yellow: 0xf5d061, purple: 0xb48cff, orange: 0xff9f43, pink: 0xff7eb6, cyan: 0x4dd8e6 }
@@ -170,6 +160,11 @@ function sessionColor(sessionId: string): number | undefined {
   return color
 }
 
+/** The chief session of a packet: the --chief-of session when given, else the live session named in the packet. */
+function chiefFor(p: Packet) {
+  if (CHIEF) { const l = liveStatus(CHIEF); return l.status === "not running" ? undefined : { status: l.status, pid: CHIEF.pid, sessionId: CHIEF.sessionId, since: l.since } }
+  return sessionByName(p.chief)
+}
 function sessionByName(name: string) {
   if (!name) return undefined
   const dir = join(HOME, ".claude/sessions")
@@ -253,9 +248,9 @@ async function scanRepo(repo: string, sessions: Map<string, any>, returns: Ret[]
   } catch {}
   const packetCards: Card[] = await Promise.all(packets.map(async (p) => {
     const w = wts.find((x) => x.branch === p.branch) ?? wts.find((x) => p.worktree && x.path === p.worktree)
-    const ret = returns.find((r) => r.packet === p.id) ?? returns.find((r) => r.branch === p.branch)
+    const ret = returns.find((r) => r.packet === p.id) ?? returns.find((r) => p.notes && (stem(r.packet || "") === p.run || stem(r.file) === p.run) && (!r.branch || r.branch === p.branch)) ?? returns.find((r) => r.branch === p.branch)
     if (w) {
-      const c: Card = { ...(await cardFor(w)), packet: p, ret, chief: sessionByName(p.chief) }
+      const c: Card = { ...(await cardFor(w)), packet: p, ret, chief: chiefFor(p) }
       // Merged into main while the worktree still exists: done, the worktree can go.
       if (c.ahead === 0 && c.dirty === 0 && c.ret && (await ok("git", ["merge-base", "--is-ancestor", p.branch, main], repo))) { c.bucket = "merged"; c.reasons.push("merged into main · worktree can go") }
       return c
@@ -263,8 +258,10 @@ async function scanRepo(repo: string, sessions: Map<string, any>, returns: Ret[]
     const exists = (await sh("git", ["rev-parse", "--verify", "-q", `refs/heads/${p.branch}`], repo)).trim()
     const merged = !!exists && (await ok("git", ["merge-base", "--is-ancestor", p.branch, main], repo))
     const pr = prs.get(p.branch)
-    const c: Card = { bucket: "notlaunched", repo: basename(repo), path: p.worktree, branch: p.branch, ahead: 0, dirty: 0, lastCommit: 0, pr, ret, reasons: [], packet: p, chief: sessionByName(p.chief) }
+    const c: Card = { bucket: "notlaunched", repo: basename(repo), path: p.worktree, branch: p.branch, ahead: 0, dirty: 0, lastCommit: 0, pr, ret, reasons: [], packet: p, chief: chiefFor(p) }
     if (p.status === "merged" || p.status === "closed" || pr?.state === "MERGED" || (merged && exists && ret)) c.bucket = "merged"
+    // Returned, and its branch and worktree are already gone: finished and cleaned up.
+    else if (ret && !exists && !(p.worktree && existsSync(p.worktree))) { c.bucket = "merged"; c.reasons.push("returned · branch and worktree already removed") }
     return c
   }))
   const wtCards = await Promise.all(wts.filter((w) => !packets.some((p) => p.branch === w.branch)).map(cardFor))
@@ -373,13 +370,16 @@ async function scan() {
   const pRepos = [...new Set(packets.map((p) => p.repo))]
   const cards = (await Promise.all([
     ...pRepos.map((r) => scanRepo(r, sessions, returns, packets.filter((p) => p.repo === r))),
-    ...repos.filter((r) => !pRepos.includes(r)).map((r) => scanRepo(r, sessions, returns)),
+    ...(CHIEF_OF ? [] : repos.filter((r) => !pRepos.includes(r)).map((r) => scanRepo(r, sessions, returns))),
   ])).flat()
   const used = new Set(cards.map((c) => c.ret?.file))
   // A return is superseded when a newer return exists for the same branch (the chief already answered it).
   const newest = new Map<string, string>()
   for (const r of returns) if (r.branch && !newest.has(r.branch)) newest.set(r.branch, r.file) // returns are newest-first
-  state.orphans = returns.filter((r) => !r.packet /* a packet's return belongs to its run and chief */ && !used.has(r.file) && !handled.has(r.file) && (!r.branch || newest.get(r.branch) === r.file) && (r.open.length || r.decisions.length) && Date.now() - r.at < RECENT_DAYS * 86400e3).slice(0, 20)
+  // A return that names a loaded packet belongs to that packet's card; one whose packet isn't loaded (too old, not
+  // a builder packet, another chief's) still surfaces here when it has open items.
+  const claimed = (r: Ret) => !!r.packet && packets.some((p) => p.id === r.packet || stem(r.packet) === p.run)
+  state.orphans = returns.filter((r) => !claimed(r) && !(CHIEF_OF && r.packet) && !used.has(r.file) && !handled.has(r.file) && (!r.branch || newest.get(r.branch) === r.file) && (r.open.length || r.decisions.length) && Date.now() - r.at < RECENT_DAYS * 86400e3).slice(0, 20)
   state.cards = cards.sort((a, b) => Number(!!b.packet) - Number(!!a.packet) || ORDER.indexOf(a.bucket) - ORDER.indexOf(b.bucket) || (a.packet?.id ?? "").localeCompare(b.packet?.id ?? "") || b.lastCommit - a.lastCommit)
   state.repos = [...new Set([...pRepos, ...repos])]
   state.loading = false
@@ -394,7 +394,7 @@ type Item = { kind: "card"; card: Card } | { kind: "ret"; ret: Ret }
 const runDone = (run: string) => state.cards.filter((c) => c.packet?.run === run).every((c) => c.bucket === "merged" && !(c.path && existsSync(c.path)))
 const liveCard = (c: Card) => !!c.packet && !runDone(c.packet.run)
 const packetMode = () => PACKETS_CONFIGURED.length > 0 && !state.all
-const items = (): Item[] => packetMode() ? state.cards.filter(liveCard).map((card) => ({ kind: "card" as const, card }))
+const items = (): Item[] => packetMode() ? [...state.cards.filter(liveCard).map((card) => ({ kind: "card" as const, card })), ...state.orphans.map((ret) => ({ kind: "ret" as const, ret }))]
   : [...state.cards.map((card) => ({ kind: "card" as const, card })), ...state.orphans.map((ret) => ({ kind: "ret" as const, ret }))]
 
 function ago(ms: number) {
@@ -413,8 +413,20 @@ function view(frame: Frame) {
   const W = frame.rect.columns
   const s = (fg: number, bg: number = C.bg, extra: object = {}) => frame.styles.style({ fg: hex(fg), bg: hex(bg), ...extra })
   paint(frame, frame.rect, s(C.text))
-  const chiefs = packetMode() ? [...new Map(state.cards.filter((c) => liveCard(c) && c.packet?.chief).map((c) => [c.packet!.chief, c])).values()] : []
-  const [head, chiefR, rule, main, foot] = split(frame.rect, "rows", [1, chiefs.length ? 1 : 0, 1, -1, 1])
+  const chiefs = CHIEF ? [] : packetMode() ? [...new Map(state.cards.filter((c) => liveCard(c) && c.packet?.chief).map((c) => [c.packet!.chief, c])).values()] : []
+  const one = CHIEF ? liveStatus(CHIEF) : undefined
+  const [head, chiefR, rule, main, foot] = split(frame.rect, "rows", [1, chiefs.length || one || chiefNote ? 1 : 0, 1, -1, 1])
+  if (one && CHIEF) {
+    const col = one.status !== "not running" ? sessionColor(CHIEF.sessionId) ?? C.text : C.faint
+    let cx = text(frame, 1, chiefR.y, " CHIEF ", s(C.bg, C.sub, { bold: true })) + 1
+    cx = text(frame, cx, chiefR.y, "● " + (one.name || "this pane's session"), s(col, C.bg, { bold: true })) + 1
+    const st = one.status === "busy" ? "working" : one.status
+    const n = state.cards.filter(liveCard).length
+    cx = text(frame, cx, chiefR.y, `· ${st}${one.since && one.status !== "not running" ? " " + ago(one.since).replace(" ago", "") : ""} · ${n} builder${n === 1 ? "" : "s"}${chiefNote ? " · " + chiefNote : ""}`, s(C.faint)) + 3
+    if (one.status !== "not running") text(frame, Math.max(cx, W - 16), chiefR.y, "c jump to chief", s(C.faint))
+  } else if (!chiefs.length && chiefNote) {
+    text(frame, 1, chiefR.y, chiefNote, s(C.faint))
+  }
   if (chiefs.length) {
     let cx = text(frame, 1, chiefR.y, " CHIEF ", s(C.bg, C.sub, { bold: true })) + 1
     for (const c of chiefs) {
@@ -435,7 +447,7 @@ function view(frame: Frame) {
     const n = state.cards.filter((c) => c.bucket === k && (!packetMode() || liveCard(c))).length
     if (n) x = text(frame, x, head.y, ` ${B[k]!.glyph} ${n} ${B[k]!.word.toLowerCase()} `, s(B[k]!.color, C.card, { bold: k === "needs" })) + 1
   }
-  if (state.orphans.length && !packetMode()) x = text(frame, x, head.y, ` ✉ ${state.orphans.length} returns w/ open items `, s(C.accent, C.card)) + 1
+  if (state.orphans.length) x = text(frame, x, head.y, ` ✉ ${state.orphans.length} returns w/ open items `, s(C.accent, C.card)) + 1
   const right = state.loading ? "scanning…" : `${state.repos.length} repos · ${ago(state.scanned)}`
   text(frame, Math.max(x + 1, W - right.length - 1), head.y, right, s(C.faint))
   text(frame, 0, rule.y, "─".repeat(W), s(C.rule))

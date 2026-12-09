@@ -9,7 +9,7 @@
 #   .claude/.ctx/<id>             context % per session, as a status line would write it
 #   .claude/projects/<slug>/*.jsonl  transcripts, incl. the hub "atlas" with three background agents:
 #                                 one running, one finished and reported, one finished and never reported
-#   notes/                        atlas's state file, task list, relay file and builder returns
+#   notes/                        atlas's state file, task list, relay file, builder returns and a notes packet
 #   code/shop/                    a git repo with two packets (one launched with a worktree, one not)
 #   config.json                   a rexdeck config pointing at all of the above
 set -e
@@ -130,6 +130,21 @@ packet: r1-01
 - Only soft declines are retried; hard declines fail at once.
 ## Open questions
 - Should a retried payment send a second receipt email?
+EOF
+
+# A notes packet: written in the notes folder beside the returns (one flat folder for every repo), naming its repo.
+# Free-form frontmatter, as a person writes it; the board reads repo, branch and worktree out of it.
+cat > "$H/notes/returns/$(date +%F)-140000-shop-docs-search-builder.md" <<EOF
+---
+date: $(date +%F)
+from: atlas (the daily hub)
+repo: ~/code/shop (worktree ../shop-wt/r2-docs-search, the launch line makes it)
+branch: r2/docs-search (new from main)
+---
+# Docs: multi-word search finds pages again
+
+## Why
+The docs search box returns nothing for queries with more than one word.
 EOF
 
 # ── hub "atlas": state file, task list, relay ───────────────────────────────────────────────
@@ -253,7 +268,7 @@ cat > "$DEMO/config.json" <<EOF
   "builders": {
     "returns": ["$H/notes/returns"],
     "repos": ["$R"],
-    "packets": ["$R/packets"],
+    "packets": ["$R/packets", "$H/notes/returns"],
     "scanRoot": "$H/code",
     "days": 14,
     "silentHours": 3,

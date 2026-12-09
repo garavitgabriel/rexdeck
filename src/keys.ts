@@ -4,6 +4,8 @@
 //   ctrl+b b  builders board (new tab)        ctrl+b m  cockpit for your default hub
 // Where each view opens comes from config.json → "keys" (see DEFAULT_KEYS): open = right | left | below |
 // above | tab, size = % of the pane it splits. Add entries to bind more keys, e.g. the builders board below.
+// "args" are passed to the view; "{block}" in them is the pane the key was pressed in. A chief's own board:
+//   "keys": { "shift+c": { "view": "builders", "open": "right", "size": 50, "args": ["--chief-of", "{block}"] } }
 // A view opens where you last left it: press v inside any view to move it (right → below → left → above → tab).
 import { execFileSync } from "node:child_process"
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
@@ -36,7 +38,8 @@ function block(): string {
 local NODE, CLI, REXBIN = ${lua(node)}, ${lua(CLI)}, ${lua("REX_BIN=" + which("rex"))}
 ${Object.entries(keySpecs()).map(([k, v]) => {
     const name = `rexdeck_${k.replace(/\W/g, "_")}`
-    const extra = [...(v.args ?? []).map(lua), ...(v.view === "context" ? ["ctx.block_id"] : [])].join(", ")
+    // "{block}" in args is the pane the key was pressed in (e.g. builders --chief-of {block}).
+    const extra = [...(v.args ?? []).map((a) => (a === "{block}" ? "ctx.block_id" : lua(a))), ...(v.view === "context" ? ["ctx.block_id"] : [])].join(", ")
     return `rex.action{ name = ${lua(name)}, title = ${lua(`rexdeck: ${TITLES[v.view]}`)}, run = function(ctx) rex.exec{ "/usr/bin/env", REXBIN, NODE, CLI, "open", ${lua(v.view)}, ctx.block_id${extra ? ", " + extra : ""} } end }\nrex.bind(${lua(`${prefix}>${k}`)}, ${lua(name)})`
   }).join("\n")}
 ${END}`
