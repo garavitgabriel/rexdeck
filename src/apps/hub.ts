@@ -365,9 +365,9 @@ async function relayTo(s: Session, msg: string) {
   say(`typed into ${s.name || "pid " + s.pid}, not sent: add to it there and press Enter`)
 }
 
-const ITEM_DEFAULTS = { g: "take {id} from here: work on it now ({text}), and tell me only what you need from me", d: "I think {id} is done ({text}). Check for evidence first: if nothing says it is unfinished, close it. If something does, do not close it and tell me what is missing", w: "what's the status of {id}?", k: "snooze {id} until tomorrow", t: "report the result of agent {text} ({id})" }
+const ITEM_DEFAULTS = { g: "take {id} from here: work on it now ({text}), and tell me only what you need from me", d: "I think {id} is done ({text}). Check for evidence first: if nothing says it is unfinished, close it. If something does, do not close it and tell me what is missing", w: "what's the status of {id}?", k: "snooze {id} until tomorrow", t: "report the result of agent {text} ({id})", o: "give me an overview of {id} ({text}): what was done, any decision you need from me, and the next steps" }
 // g and w on a ledger line (an item with no task id): the line's own text is the subject.
-const LEDGER_DEFAULTS = { lg: "take this ledger item from here and work on it now: {text}. Tell me only what you need from me", lw: "what's the status of this ledger item: {text}?", ld: "I think this ledger item is done: {text}. Check for evidence first: if nothing says it is unfinished, take it off the list. If something does, leave it and tell me what is missing", lk: "snooze this ledger item until tomorrow: {text}" }
+const LEDGER_DEFAULTS = { lg: "take this ledger item from here and work on it now: {text}. Tell me only what you need from me", lw: "what's the status of this ledger item: {text}?", ld: "I think this ledger item is done: {text}. Check for evidence first: if nothing says it is unfinished, take it off the list. If something does, leave it and tell me what is missing", lk: "snooze this ledger item until tomorrow: {text}", lo: "give me an overview of this ledger item: {text}. What was done, any decision you need from me, and the next steps" }
 const ITEM_KEYS = Object.keys(ITEM_DEFAULTS) as (keyof typeof ITEM_DEFAULTS)[]
 const fill = (tpl: string, id: string, txt: string) => tpl.replaceAll("{id}", id).replaceAll("{text}", txt)
 
@@ -382,7 +382,7 @@ function itemAction(k: string, row?: Row) {
     return void send(key, fill(tpl, a.id, a.desc || a.id), `t:${a.id}`)
   }
   const t = row?.item?.task
-  if (!t && row?.item?.text && (key === "g" || key === "w" || key === "d" || key === "k")) {
+  if (!t && row?.item?.text && (key === "g" || key === "w" || key === "d" || key === "k" || key === "o")) {
     const lk = `l${key}` as keyof typeof LEDGER_DEFAULTS
     const short = row.item.text.length > 60 ? row.item.text.slice(0, 57) + "…" : row.item.text
     return void send(key, fill(HUB!.itemCommands?.[lk] ?? LEDGER_DEFAULTS[lk], short, row.item.text), `${key}:ledger:${row.item.text.slice(0, 40)}`)
@@ -497,8 +497,8 @@ function rowKeys(r?: Row): string {
   if (!r) return "tab column · ↑↓ move"
   if (r.jump) return "⏎/y jump to hub"
   if (r.fold) return state.foldOpen ? "⏎ fold them" : "⏎ show them"
-  if (r.item?.task) return "⏎ overview · g hand to hub · s to another session · d done · w status · k snooze"
-  if (r.item) return "⏎ open · g hand to hub · s to another session · d done · w status · k snooze"
+  if (r.item?.task) return "⏎ overview · g hand to hub · s to another session · d done · w status · k snooze · o recap"
+  if (r.item) return "⏎ open · g hand to hub · s to another session · d done · w status · k snooze · o recap"
   if (r.agent && !r.agent.finished) return "⏎ details"
   if (r.agent && !r.agent.reported) return "⏎ read · t ask to report · x read"
   if (r.agent) return "⏎ read · x read/unread"
@@ -599,6 +599,7 @@ function drawHelp(frame: Frame, main: any, foot: any, s: (fg: number, bg?: numbe
     ["d", "done: the hub checks for evidence it is unfinished, then closes it or tells you what is missing (press twice)"],
     ["w", "ask the hub for the task's status (press twice)"],
     ["k", "snooze the task until tomorrow (press twice)"],
+    ["o", "recap: the hub sums up the item, what was done, decisions it needs from you and next steps (press twice)"],
     ["t", "ask the hub to report a finished agent's result (press twice)"],
     ["y", "jump to the hub when it is asking you something"],
     ["x", "mark an agent's result read / unread"],
