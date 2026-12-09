@@ -1,0 +1,51 @@
+{
+  "defaultHub": "daily",
+  "builders": {
+    "returns": ["~/notes/handoffs"],
+    "packets": ["~/notes/handoffs"],
+    "scanRoot": "~/Projects",
+    "days": 14,
+    "silentHours": 3,
+    "every": 30
+  },
+  "keys": {
+    "shift+c": { "view": "builders", "open": "right", "size": 50, "args": ["--chief-of", "{block}"] }
+  },
+  "hubs": {
+    "daily": {
+      "label": "Daily",
+      "sessionMatch": "^daily( ?\\d+)?$",
+      "state": { "kind": "markdown-ledger", "path": "~/notes/daily/ledger.md" },
+      "sections": {
+        "waiting": ["waiting on me", "carry-over"],
+        "running": ["running"],
+        "elsewhere": ["owned by", "waiting on others"],
+        "done": ["done today"]
+      },
+      "relays": { "dir": "~/notes/daily", "glob": "relay-*.md" },
+      "returns": ["~/notes/handoffs"],
+      "relayAt": [75, 90],
+      "commands": {
+        "s": { "label": "status", "send": "/daily status" },
+        "r": { "label": "relay", "send": "/daily relay" },
+        "p": { "label": "pause", "send": "/daily pause" },
+        "w": { "label": "watch", "send": "/daily watch" }
+      },
+      "tasks": {
+        "kind": "pipe",
+        "path": "~/notes/daily/tasks-snapshot.md",
+        "waitingStatuses": ["waiting"],
+        "activeStatuses": ["doing"],
+        "doneStatuses": ["done"],
+        "yourOwner": "me",
+        "yourStatuses": ["open"]
+      },
+      "itemCommands": {
+        "g": "take task {id} from here ({text})",
+        "d": "task {id} is done, close it ({text})",
+        "w": "what's the status of task {id}? ({text})",
+        "k": "snooze task {id} until tomorrow ({text})"
+      }
+    }
+  }
+}

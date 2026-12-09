@@ -63,6 +63,8 @@ Each view opens next to the pane you pressed the key in. Inside any view, press 
 
 Settings live in `~/.config/rexdeck/config.json`, or in the file `$REXDECK_CONFIG` names. Every key is optional. `examples/config.json` is a full example. rexdeck keeps its own small state (handled returns, read results) in `~/.local/state/rexdeck` (or under `$XDG_STATE_HOME`).
 
+`examples/config.notes-vault.json` is a whole setup kept in a notes vault: a hub over a markdown ledger, a task snapshot the hub writes from its task app (the pipe format), notes packets and returns in one handoffs folder, and a key for one chief's board.
+
 ### `builders`
 
 | Key | Default | Meaning |
