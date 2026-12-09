@@ -56,11 +56,16 @@ function liveSessions(): Session[] {
   return out
 }
 
-/** Task ids the ledger says were closed: "closed f82c07ce + 130eabda", "Closed 599a33e9, 2a38240f and 1a2b3c4d". */
+/** Task ids the ledger says were closed: "closed f82c07ce + 130eabda", "Closed 599a33e9, 2a38240f and 1a2b3c4d".
+ *  Not when the words just before deny it or put it later: "never closed", "not completed", "can't be closed",
+ *  "to be closed", "once closed", "if completed". */
+const NOT_CLOSED_YET = /\b(?:not|never|no|nor|\w+n't|cannot|to|will|would|should|could|must|once|if|until|when|unless|before)\s+(?:\w+\s+){0,2}$/i
 function ledgerClosedIds(text: string): Set<string> {
   const ids = new Set<string>()
-  for (const m of text.matchAll(/\b(?:closed|completed)\s+((?:[0-9a-f]{8}\b(?:\s*(?:\+|,|&|and)\s*)?)+)/gi))
+  for (const m of text.matchAll(/\b(?:closed|completed)\s+((?:[0-9a-f]{8}\b(?:\s*(?:\+|,|&|and)\s*)?)+)/gi)) {
+    if (NOT_CLOSED_YET.test(text.slice(Math.max(0, m.index! - 40), m.index!))) continue
     for (const id of m[1]!.match(/[0-9a-f]{8}/gi) ?? []) ids.add(id.toLowerCase())
+  }
   return ids
 }
 
