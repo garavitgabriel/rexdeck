@@ -34,7 +34,7 @@ export type HubConfig = {
   commands?: Record<string, { label: string; send: string }>
   /** Item actions on the selected card, typed into the hub's pane: d done, w status, k snooze, t report an agent.
    *  `{id}` and `{text}` are filled from the item. Missing keys fall back to built-in wording. */
-  itemCommands?: Partial<Record<"g" | "d" | "w" | "k" | "t", string>>
+  itemCommands?: Partial<Record<"g" | "d" | "w" | "k" | "t" | "lg" | "lw", string>>
 }
 
 export type Config = {

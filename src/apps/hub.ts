@@ -334,6 +334,8 @@ async function send(key: string, msg: string, armId = key) {
 }
 
 const ITEM_DEFAULTS = { g: "take {id} from here: work on it now ({text}), and tell me only what you need from me", d: "{id} is done, close it", w: "what's the status of {id}?", k: "snooze {id} until tomorrow", t: "report the result of agent {text} ({id})" }
+// g and w on a ledger line (an item with no task id): the line's own text is the subject.
+const LEDGER_DEFAULTS = { lg: "take this ledger item from here and work on it now: {text}. Tell me only what you need from me", lw: "what's the status of this ledger item: {text}?" }
 const ITEM_KEYS = Object.keys(ITEM_DEFAULTS) as (keyof typeof ITEM_DEFAULTS)[]
 const fill = (tpl: string, id: string, txt: string) => tpl.replaceAll("{id}", id).replaceAll("{text}", txt)
 
@@ -348,7 +350,12 @@ function itemAction(k: string, row?: Row) {
     return void send(key, fill(tpl, a.id, a.desc || a.id), `t:${a.id}`)
   }
   const t = row?.item?.task
-  if (!t) return say(`${key} works on a task`, true)
+  if (!t && row?.item?.text && (key === "g" || key === "w")) {
+    const lk = key === "g" ? "lg" : "lw"
+    const short = row.item.text.length > 60 ? row.item.text.slice(0, 57) + "…" : row.item.text
+    return void send(key, fill(HUB!.itemCommands?.[lk] ?? LEDGER_DEFAULTS[lk], short, row.item.text), `${key}:ledger:${row.item.text.slice(0, 40)}`)
+  }
+  if (!t) return say(`${key} works on a task${row?.item ? " (g and w also work on a ledger line)" : ""}`, true)
   void send(key, fill(tpl, t.id, taskParts(t.text).what), `${key}:${t.id}`)
 }
 
@@ -458,6 +465,7 @@ function rowKeys(r?: Row): string {
   if (r.jump) return "⏎/y jump to hub"
   if (r.fold) return state.foldOpen ? "⏎ fold them" : "⏎ show them"
   if (r.item?.task) return "⏎ overview · g hand to hub · d done · w status · k snooze"
+  if (r.item) return "⏎ open · g hand to hub · w status"
   if (r.agent && !r.agent.finished) return "⏎ details"
   if (r.agent && !r.agent.reported) return "⏎ read · t ask to report · x read"
   if (r.agent) return "⏎ read · x read/unread"
@@ -534,7 +542,7 @@ function drawHelp(frame: Frame, main: any, foot: any, s: (fg: number, bg?: numbe
   const lines: [string, string][] = [
     ["tab ←→", "switch column"], ["↑↓ j", "move"],
     ["⏎", "task: overview · agent: read the result · hub asking: jump there · +N more: show/fold"],
-    ["g", "go: hand the task to the hub to work on now (press twice)"],
+    ["g", "go: hand the task (or ledger line) to the hub to work on now (press twice)"],
     ["d", "task done: tells the hub to close it (press twice)"],
     ["w", "ask the hub for the task's status (press twice)"],
     ["k", "snooze the task until tomorrow (press twice)"],
