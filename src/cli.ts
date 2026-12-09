@@ -6,7 +6,7 @@
 //   rexdeck hub [name]      cockpit for your all-day hub session: needs you, in progress, done today
 //   rexdeck keys            install ctrl+b key bindings into Rex
 //   rexdeck doctor          check node, rex, gh, config
-//   rexdeck close-run RUN   chief's clean-up: remove merged, clean, unused builder worktrees + branches
+//   rexdeck close-run RUN   chief's clean-up (or --chief-of self): remove merged, clean, unused builder worktrees + branches
 //   rexdeck open VIEW BLOCK open a view next to BLOCK at its remembered place (used by the keys)
 const [cmd = "agents", ...rest] = process.argv.slice(2)
 const apps: Record<string, string> = {
