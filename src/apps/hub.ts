@@ -18,6 +18,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import { join } from "node:path"
 import { matchesShortcut, paint, runApp, split, text, truncate, type Frame } from "tui"
 import { expand, HOME, loadConfig, STATE_DIR, type HubConfig } from "../config.ts"
+import { sessionColor } from "../session-color.ts"
 
 const hex = (n?: number) => (n === undefined ? undefined : (`#${n.toString(16).padStart(6, "0")}` as `#${string}`))
 const CFG = loadConfig()
@@ -208,6 +209,8 @@ const state = {
   reader: null as null | { title: string; lines: string[]; offset: number; agent?: string }, flash: "", flashBad: false, flashAt: 0, armed: "", armedAt: 0, scanned: 0,
   /** "+N more of yours" expanded; hub menu (m) open; key overlay (?) open. */
   foldOpen: false, menu: false, help: false,
+  /** s: pick another live session to hand the selected item to. */
+  picker: null as null | { rows: Session[]; cursor: number; msg: string },
 }
 
 async function findPane(pid: number) {
@@ -328,9 +331,38 @@ async function send(key: string, msg: string, armId = key) {
   state.armed = ""
   if (!state.pane) return say("hub's pane not found in Rex — nothing sent", true)
   await sh("rex", ["send", "-s", state.paneSession, "-b", state.pane, msg])
+  if ((HUB!.draftKeys ?? ["g"]).includes(key)) {
+    await sh("rex", ["focus", "-s", state.paneSession, state.pane])
+    return say("typed into the hub's prompt, not sent: add to it there and press Enter")
+  }
   await new Promise((r) => setTimeout(r, 300))
   await sh("rex", ["send-key", "-s", state.paneSession, "-b", state.pane, "Enter"])
   say(`sent "${msg}" to the hub`)
+}
+
+const RELAY_DEFAULT = "From {hub}'s list{idpart}: {text}. Take it from here and tell me only what you need from me."
+
+/** s: open a list of the other live Claude sessions to hand the selected task or ledger line to. */
+function openPicker(row?: Row) {
+  const it = row?.item
+  if (!it?.text) return say("s works on a task or a ledger line", true)
+  const id = it.task?.id ?? ""
+  const txt = it.task ? taskParts(it.task.text).what : it.text
+  const msg = (HUB!.itemCommands?.s ?? RELAY_DEFAULT).replaceAll("{hub}", HUB!.label).replaceAll("{idpart}", id ? ` (${id})` : "").replaceAll("{id}", id).replaceAll("{text}", txt)
+  const rows = liveSessions().filter((s) => s.pid !== state.hub?.pid).sort((a, b) => (a.name || "~").localeCompare(b.name || "~"))
+  if (!rows.length) return say("no other Claude session is running", true)
+  state.picker = { rows, cursor: 0, msg }
+}
+
+/** Type the picked item into the chosen session's pane (no Enter) and jump there to finish it. */
+async function relayTo(s: Session, msg: string) {
+  state.picker = null
+  say(`finding ${s.name || "pid " + s.pid} in Rex…`)
+  const p = await findPane(s.pid)
+  if (!p) return say(`${s.name || "that session"}'s pane not found in Rex — nothing typed`, true)
+  await sh("rex", ["send", "-s", p.session, "-b", p.block, msg])
+  await sh("rex", ["focus", "-s", p.session, p.block])
+  say(`typed into ${s.name || "pid " + s.pid}, not sent: add to it there and press Enter`)
 }
 
 const ITEM_DEFAULTS = { g: "take {id} from here: work on it now ({text}), and tell me only what you need from me", d: "{id} is done, close it", w: "what's the status of {id}?", k: "snooze {id} until tomorrow", t: "report the result of agent {text} ({id})" }
@@ -422,6 +454,7 @@ function view(frame: Frame) {
 
   if (state.reader) return drawReader(frame, main, foot, s)
   if (state.help) return drawHelp(frame, main, foot, s)
+  if (state.picker) return drawPicker(frame, main, foot, s)
 
   // Columns; in a narrow pane, one column at a time with a tab bar (tab / ←→ to switch).
   const cols = cards()
@@ -464,8 +497,8 @@ function rowKeys(r?: Row): string {
   if (!r) return "tab column · ↑↓ move"
   if (r.jump) return "⏎/y jump to hub"
   if (r.fold) return state.foldOpen ? "⏎ fold them" : "⏎ show them"
-  if (r.item?.task) return "⏎ overview · g hand to hub · d done · w status · k snooze"
-  if (r.item) return "⏎ open · g hand to hub · w status"
+  if (r.item?.task) return "⏎ overview · g hand to hub · s to another session · d done · w status · k snooze"
+  if (r.item) return "⏎ open · g hand to hub · s to another session · w status"
   if (r.agent && !r.agent.finished) return "⏎ details"
   if (r.agent && !r.agent.reported) return "⏎ read · t ask to report · x read"
   if (r.agent) return "⏎ read · x read/unread"
@@ -535,6 +568,25 @@ function drawReader(frame: Frame, main: any, foot: any, s: (fg: number, bg?: num
   text(frame, 1, foot.y, `↑↓ scroll  x mark read  esc back   ${rd.offset + 1}/${rd.lines.length}`, s(C.faint))
 }
 
+function drawPicker(frame: Frame, main: any, foot: any, s: (fg: number, bg?: number, e?: object) => number) {
+  const pk = state.picker!
+  paint(frame, main, s(C.text, C.panel))
+  text(frame, main.x + 2, main.y, "HAND IT TO ANOTHER SESSION", s(C.accent, C.panel, { bold: true }))
+  text(frame, main.x + 2, main.y + 1, truncate(pk.msg, main.columns - 4), s(C.sub, C.panel, { italic: true }))
+  const top = main.y + 3, n = Math.max(1, main.rows - 4)
+  const first = Math.max(0, Math.min(pk.cursor - n + 1, pk.rows.length - n))
+  pk.rows.slice(first, first + n).forEach((r, i) => {
+    const y = top + i, sel = first + i === pk.cursor, bg = sel ? C.sel : C.panel
+    paint(frame, { x: main.x + 1, y, columns: main.columns - 2, rows: 1 }, s(C.text, bg))
+    const col = sessionColor(r.sessionId)
+    let x = text(frame, main.x + 2, y, sel ? "▸ " : "  ", s(C.accent, bg))
+    x = text(frame, x, y, "● ", s(col ?? (r.status === "busy" ? C.blue : r.status === "waiting" ? C.amber : C.faint), bg))
+    x = text(frame, x, y, truncate(r.name || `claude pid ${r.pid}`, 44), s(col ?? C.text, bg, { bold: true })) + 2
+    text(frame, x, y, truncate(`${r.status} · ${r.cwd.replace(HOME, "~")}`, main.columns - x - 2), s(C.faint, bg))
+  })
+  text(frame, 1, foot.y, "↑↓ choose · ⏎ type it there (not sent) · esc cancel", s(C.faint))
+}
+
 function drawHelp(frame: Frame, main: any, foot: any, s: (fg: number, bg?: number, e?: object) => number) {
   paint(frame, main, s(C.text, C.panel))
   text(frame, main.x + 2, main.y, "KEYS", s(C.accent, C.panel, { bold: true }))
@@ -542,7 +594,8 @@ function drawHelp(frame: Frame, main: any, foot: any, s: (fg: number, bg?: numbe
   const lines: [string, string][] = [
     ["tab ←→", "switch column"], ["↑↓ j", "move"],
     ["⏎", "task: overview · agent: read the result · hub asking: jump there · +N more: show/fold"],
-    ["g", "go: hand the task (or ledger line) to the hub to work on now (press twice)"],
+    ["g", "go: type the task (or ledger line) into the hub's prompt and jump there; add to it, press Enter (press twice)"],
+    ["s", "hand the task (or ledger line) to another session: pick one, it is typed there (not sent)"],
     ["d", "task done: tells the hub to close it (press twice)"],
     ["w", "ask the hub for the task's status (press twice)"],
     ["k", "snooze the task until tomorrow (press twice)"],
@@ -618,6 +671,14 @@ const app = runApp({
       return true
     }
     if (state.help) { state.help = false; return true }
+    if (state.picker) {
+      const pk = state.picker
+      if (matchesShortcut(key, "escape") || key.text === "q") state.picker = null
+      else if (matchesShortcut(key, "down") || key.text === "j") pk.cursor = Math.min(pk.rows.length - 1, pk.cursor + 1)
+      else if (matchesShortcut(key, "up") || key.text === "k") pk.cursor = Math.max(0, pk.cursor - 1)
+      else if (matchesShortcut(key, "enter")) void relayTo(pk.rows[pk.cursor]!, pk.msg)
+      return true
+    }
     if (state.menu) {
       const c = HUB!.commands?.[key.text]
       if (c) { void send(key.text, c.send, `m:${key.text}`); return true }
@@ -638,6 +699,7 @@ const app = runApp({
     else if (key.text === "v") say(moveSelf("hub", process.argv.slice(2), () => app.exit(0)))
     else if (key.text === "?") state.help = true
     else if (key.text === "m") { state.menu = true; state.armed = "" }
+    else if (key.text === "s") openPicker(row)
     else if (key.text && (ITEM_KEYS as string[]).includes(key.text) || key.text === "y") itemAction(key.text!, row)
     else return false
     return true
