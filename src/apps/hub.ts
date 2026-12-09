@@ -399,11 +399,12 @@ function view(frame: Frame) {
   text(frame, Math.max(x, W - 14), strip1.y, `updated ${ago(state.scanned)}`, s(C.faint))
 
   // Strip 2: tick, roll-up, quiet, relay file.
-  const tickJob = state.kv.tick_job ?? state.kv.watch_job ?? ""
+  // The ledger says "none (closed 17:02)" or "paused 12:10 (lunch)" when no tick is armed: only a job counts as on.
+  const tickJob = (state.kv.tick_job ?? state.kv.watch_job ?? "").trim()
   const cron = tickJob.match(/\(([^)]+)\)/)?.[1] ?? (/^[\d,*/-]+\s/.test(tickJob) ? tickJob : "")
   const nt = cron ? nextTick(cron) : 0
   const bits = [
-    tickJob && tickJob !== "none" ? (nt ? `next tick ${Math.max(0, Math.round((nt - Date.now()) / 60000))}m` : (HUB!.tickEvery ? `tick on · every ${HUB!.tickEvery}m` : "tick on")) : "no tick running",
+    /^paused\b/i.test(tickJob) ? `tick ${tickJob}` : tickJob && !/^(none|off)\b/i.test(tickJob) ? (nt ? `next tick ${Math.max(0, Math.round((nt - Date.now()) / 60000))}m` : (HUB!.tickEvery ? `tick on · every ${HUB!.tickEvery}m` : "tick on")) : "no tick running",
     state.kv.last_rollup ? `roll-up ${clock(state.kv.last_rollup) || state.kv.last_rollup}` : "",
     state.kv.quiet && state.kv.quiet !== "off" ? `quiet ${state.kv.quiet}` : "",
     state.kv.day ? state.kv.day : "",
