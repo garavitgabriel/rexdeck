@@ -186,7 +186,13 @@ function sessionByName(name: string) {
 
 // Handled returns: the chief pressed x. Kept in the board's own state file; return files are never edited.
 const HANDLED = join(STATE_DIR, "handled.txt")
-const handled = new Set<string>(existsSync(HANDLED) ? readFileSync(HANDLED, "utf8").split("\n").filter(Boolean) : [])
+const handled = new Set<string>()
+// Re-read on every scan: a chief's end-of-session (or another board) may have marked returns handled meanwhile.
+function loadHandled() {
+  if (!existsSync(HANDLED)) return
+  for (const f of readFileSync(HANDLED, "utf8").split("\n").filter(Boolean)) handled.add(f)
+}
+loadHandled()
 function markHandled(file: string) {
   if (handled.has(file)) { handled.delete(file) } else handled.add(file)
   mkdirSync(dirname(HANDLED), { recursive: true })
@@ -361,6 +367,7 @@ async function scan() {
   const repos = await discoverRepos()
   const sessions = liveSessions()
   const returns = loadReturns()
+  loadHandled()
   loadVerdicts()
   const packets = await loadPackets()
   const pRepos = [...new Set(packets.map((p) => p.repo))]
