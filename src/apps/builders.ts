@@ -262,6 +262,11 @@ async function scanRepo(repo: string, sessions: Map<string, any>, returns: Ret[]
     if (p.status === "merged" || p.status === "closed" || pr?.state === "MERGED" || (merged && exists && ret)) c.bucket = "merged"
     // Returned, and its branch and worktree are already gone: finished and cleaned up.
     else if (ret && !exists && !(p.worktree && existsSync(p.worktree))) { c.bucket = "merged"; c.reasons.push("returned · branch and worktree already removed") }
+    // Its branch has work but no worktree (removed, or never made here): launched, not "not launched".
+    else if (exists && !merged) {
+      const ahead = Number((await sh("git", ["rev-list", "--count", `${main}..${p.branch}`], repo)).trim() || 0)
+      if (ahead) { c.ahead = ahead; c.bucket = "silent"; c.reasons.push(`branch has ${ahead} commit${ahead > 1 ? "s" : ""}, no worktree${pr ? "" : ", no PR"}`) }
+    }
     return c
   }))
   const wtCards = await Promise.all(wts.filter((w) => !packets.some((p) => p.branch === w.branch)).map(cardFor))
@@ -293,7 +298,7 @@ function nextMove(c: Card): { say: string; color: number } {
     case "notlaunched": return { say: c.packet?.launch ? "launch it — press l twice" : "paste the packet's launch line", color: 0x7cc4ff }
     case "merged": return { say: c.path && existsSync(c.path) ? "done — remove the worktree when its session is closed" : "done", color: green }
     case "working": return { say: "nothing — the builder is working", color: blue }
-    case "silent": return { say: c.session ? "builder stopped without a return — ⏎ jump in" : "builder isn't running — l (twice) restarts it in its worktree", color: 0xff6166 }
+    case "silent": return { say: c.session ? "builder stopped without a return — ⏎ jump in" : c.path && existsSync(c.path) ? "builder isn't running — l (twice) restarts it in its worktree" : "work sits on the branch with no worktree — review it, open a PR or drop it", color: 0xff6166 }
     case "cleanup": return { say: "remove the worktree (nothing left in it)", color: 0x9aa3ae }
     case "ready": return { say: "merge it — o opens the PR (checks green)", color: green }
   }
@@ -309,6 +314,7 @@ function triage(c: Card) {
   const r = c.reasons
   if (c.bucket === "notlaunched") { r.push(c.packet?.launch ? "ready to launch · l launches it" : "no worktree yet · paste its launch line"); return }
   if (c.bucket === "merged") { if (!r.length) r.push("merged · done"); return }
+  if (c.bucket === "silent" && !(c.path && existsSync(c.path))) return // work on a branch with no worktree (set in scanRepo)
   if (c.packet && c.ret && !handled.has(c.ret.file)) {
     if (c.session?.status === "waiting") r.push(`builder waiting for ${c.session.waitingFor ?? "you"}`)
     const n = c.ret.open.length + c.ret.decisions.length + c.ret.deviations.length
@@ -393,8 +399,11 @@ type Item = { kind: "card"; card: Card } | { kind: "ret"; ret: Ret }
 // A run is finished when every packet in it is merged and its worktrees are gone: it leaves the board.
 const runDone = (run: string) => state.cards.filter((c) => c.packet?.run === run).every((c) => c.bucket === "merged" && !(c.path && existsSync(c.path)))
 const liveCard = (c: Card) => !!c.packet && !runDone(c.packet.run)
+// A worktree with no packet still shows in packet mode when it needs you, is ready to merge or has a builder
+// working: packets must not hide those signals. One chief's board (--chief-of) shows only its packets.
+const shown = (c: Card) => liveCard(c) || (!c.packet && !CHIEF_OF && (c.bucket === "needs" || c.bucket === "ready" || c.bucket === "working"))
 const packetMode = () => PACKETS_CONFIGURED.length > 0 && !state.all
-const items = (): Item[] => packetMode() ? [...state.cards.filter(liveCard).map((card) => ({ kind: "card" as const, card })), ...state.orphans.map((ret) => ({ kind: "ret" as const, ret }))]
+const items = (): Item[] => packetMode() ? [...state.cards.filter(shown).map((card) => ({ kind: "card" as const, card })), ...state.orphans.map((ret) => ({ kind: "ret" as const, ret }))]
   : [...state.cards.map((card) => ({ kind: "card" as const, card })), ...state.orphans.map((ret) => ({ kind: "ret" as const, ret }))]
 
 function ago(ms: number) {
@@ -444,7 +453,7 @@ function view(frame: Frame) {
   // Header pills.
   let x = text(frame, 1, head.y, " BUILDERS ", s(C.bg, 0xffb224, { bold: true })) + 2
   for (const k of ORDER) {
-    const n = state.cards.filter((c) => c.bucket === k && (!packetMode() || liveCard(c))).length
+    const n = state.cards.filter((c) => c.bucket === k && (!packetMode() || shown(c))).length
     if (n) x = text(frame, x, head.y, ` ${B[k]!.glyph} ${n} ${B[k]!.word.toLowerCase()} `, s(B[k]!.color, C.card, { bold: k === "needs" })) + 1
   }
   if (state.orphans.length) x = text(frame, x, head.y, ` ✉ ${state.orphans.length} returns w/ open items `, s(C.accent, C.card)) + 1
