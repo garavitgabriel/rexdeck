@@ -32,6 +32,7 @@ const hex = (n?: number) => (n === undefined ? undefined : (`#${n.toString(16).p
 import { expand, loadConfig, opt, STATE_DIR } from "../config.ts"
 import { loadPackets as readPackets, readReturns, stem, type Packet as SharedPacket } from "../packets.ts"
 import { chiefPackets, liveStatus, resolveSession } from "../chief.ts"
+import { sessionColor } from "../session-color.ts"
 const HOME = homedir()
 const CFG = loadConfig().builders
 const RETURNS = opt("--returns").length ? opt("--returns").map((p) => resolve(p)) : CFG.returns
@@ -43,7 +44,7 @@ type Packet = SharedPacket & { about: string }
 type Ret = { file: string; title: string; branch: string; packet: string; repo: string; at: number; open: string[]; decisions: string[]; deviations: string[] }
 type PR = { number: number; state: string; isDraft: boolean; reviewDecision: string; baseRefName: string; url: string; title: string; checks: "pass" | "fail" | "pending" | "none"; updatedAt: string }
 type Card = {
-  bucket: "needs" | "ready" | "working" | "silent" | "cleanup" | "quiet" | "notlaunched" | "merged"
+  bucket: "needs" | "goaldone" | "ready" | "working" | "silent" | "cleanup" | "quiet" | "notlaunched" | "merged"
   packet?: Packet; chief?: { status: string; pid: number; sessionId: string; since?: number }
   repo: string; path: string; branch: string; ahead: number; dirty: number; lastCommit: number
   session?: Live; pr?: PR; ret?: Ret; reasons: string[]
@@ -143,23 +144,6 @@ async function loadPackets(): Promise<Packet[]> {
   return mine.packets.length ? mine.packets : all
 }
 
-const SESSION_COLORS: Record<string, number> = { red: 0xff6b6b, blue: 0x5fa8ff, green: 0x5fd38d, yellow: 0xf5d061, purple: 0xb48cff, orange: 0xff9f43, pink: 0xff7eb6, cyan: 0x4dd8e6 }
-const colorCache = new Map<string, number | undefined>()
-function sessionColor(sessionId: string): number | undefined {
-  if (colorCache.has(sessionId)) return colorCache.get(sessionId)
-  let color: number | undefined
-  const root = join(HOME, ".claude/projects")
-  for (const d of existsSync(root) ? readdirSync(root) : []) {
-    const f = join(root, d, `${sessionId}.jsonl`)
-    if (!existsSync(f)) continue
-    color = SESSION_COLORS[[...readFileSync(f, "utf8").matchAll(/"agentColor":"(\w+)"/g)].at(-1)?.[1] ?? ""]
-    break
-  }
-  colorCache.set(sessionId, color)
-  setTimeout(() => colorCache.delete(sessionId), 60_000)
-  return color
-}
-
 /** The chief session of a packet: the --chief-of session when given, else the live session named in the packet. */
 function chiefFor(p: Packet) {
   if (CHIEF) { const l = liveStatus(CHIEF); return l.status === "not running" ? undefined : { status: l.status, pid: CHIEF.pid, sessionId: CHIEF.sessionId, since: l.since } }
@@ -208,7 +192,7 @@ function loadVerdicts() {
   }
 }
 
-type Live = { pid: number; status: string; waitingFor?: string; since?: number; name?: string }
+type Live = { pid: number; status: string; waitingFor?: string; since?: number; name?: string; sessionId?: string }
 function liveSessions(): Map<string, Live> {
   const m = new Map<string, Live>()
   const dir = join(HOME, ".claude/sessions")
@@ -220,7 +204,7 @@ function liveSessions(): Map<string, Live> {
       try { process.kill(d.pid, 0) } catch { continue } // dead process
       let cwd = d.cwd
       try { cwd = realpathSync(cwd) } catch {}
-      m.set(cwd, { pid: d.pid, status: d.status ?? "idle", waitingFor: d.waitingFor, since: d.statusUpdatedAt ?? d.updatedAt, name: d.name })
+      m.set(cwd, { pid: d.pid, status: d.status ?? "idle", waitingFor: d.waitingFor, since: d.statusUpdatedAt ?? d.updatedAt, name: d.name, sessionId: d.sessionId })
     } catch {}
   }
   return m
@@ -301,6 +285,10 @@ function nextMove(c: Card): { say: string; color: number } {
     case "silent": return { say: c.session ? "builder stopped without a return — ⏎ jump in" : c.path && existsSync(c.path) ? "builder isn't running — l (twice) restarts it in its worktree" : "work sits on the branch with no worktree — review it, open a PR or drop it", color: 0xff6166 }
     case "cleanup": return { say: "remove the worktree (nothing left in it)", color: 0x9aa3ae }
     case "ready": return { say: "merge it — o opens the PR (checks green)", color: green }
+    case "goaldone": {
+      const notes = (c.ret?.decisions.length ?? 0) + (c.ret?.deviations.length ?? 0)
+      return { say: `goal done — ${notes ? "skim its notes (e), " : ""}${c.pr?.state === "OPEN" ? "review the diff and merge (o opens the PR)" : "review the branch and open a PR"}`, color: green }
+    }
   }
   if (c.session?.status === "waiting") return { say: "the builder is waiting on a prompt — ⏎ to answer it", color: amber }
   if (q) return { say: `answer ${q} question${q > 1 ? "s" : ""} — ⏎ to reply in the builder, then merge`, color: amber }
@@ -318,8 +306,12 @@ function triage(c: Card) {
   if (c.packet && c.ret && !handled.has(c.ret.file)) {
     if (c.session?.status === "waiting") r.push(`builder waiting for ${c.session.waitingFor ?? "you"}`)
     const n = c.ret.open.length + c.ret.decisions.length + c.ret.deviations.length
-    r.push(n ? `returned · ${c.ret.open.length} questions, ${c.ret.decisions.length} decisions, ${c.ret.deviations.length} deviations` : "returned clean · review and merge")
-    c.bucket = c.session?.status === "busy" ? "working" : "needs"
+    const q = c.ret.open.length, failing = c.pr?.state === "OPEN" && c.pr.checks === "fail"
+    const prNote = c.pr?.state === "OPEN" ? ` · PR #${c.pr.number} ${failing ? "checks failing" : c.pr.checks === "pending" ? "checks running" : "green"}` : ""
+    r.push(`${q || c.session?.status === "busy" ? "returned" : "goal done"} · ${n ? `${q} questions, ${c.ret.decisions.length} decisions, ${c.ret.deviations.length} deviations` : "clean"}${prNote}`)
+    // Only a question, a builder waiting on a prompt or failing checks need you. Decisions and deviations are notes
+    // to read while reviewing, so a return without questions is a finished goal: yours to review and merge.
+    c.bucket = c.session?.status === "busy" ? "working" : c.session?.status === "waiting" || q || failing ? "needs" : "goaldone"
     return
   }
   if (c.session?.status === "waiting") r.push(`builder waiting for ${c.session.waitingFor ?? "you"}`)
@@ -352,10 +344,11 @@ function triage(c: Card) {
   }
 }
 
-const ORDER = ["needs", "working", "ready", "silent", "notlaunched", "quiet", "cleanup", "merged"] as const
+const ORDER = ["needs", "working", "goaldone", "ready", "silent", "notlaunched", "quiet", "cleanup", "merged"] as const
 const B: Record<string, { word: string; color: number; glyph: string }> = {
   needs: { word: "NEEDS YOU", color: 0xffb224, glyph: "◆" },
   working: { word: "WORKING", color: 0x52a8ff, glyph: "●" },
+  goaldone: { word: "GOAL DONE", color: 0x62c073, glyph: "✓" },
   ready: { word: "READY", color: 0x62c073, glyph: "✓" },
   silent: { word: "SILENT", color: 0xff6166, glyph: "◌" },
   cleanup: { word: "CLEAN UP", color: 0x7a8490, glyph: "⌫" },
@@ -398,6 +391,8 @@ type Item = { kind: "card"; card: Card } | { kind: "ret"; ret: Ret }
 // With packets, show only the chief's packets; a toggles every other worktree and orphan return.
 // A run is finished when every packet in it is merged and its worktrees are gone: it leaves the board.
 const runDone = (run: string) => state.cards.filter((c) => c.packet?.run === run).every((c) => c.bucket === "merged" && !(c.path && existsSync(c.path)))
+/** A card's name: the builder's Claude session name while one runs in the worktree, else the packet's title, else the branch. */
+const cardName = (c: Card) => c.session?.name || c.packet?.title || c.branch
 const liveCard = (c: Card) => !!c.packet && !runDone(c.packet.run)
 // A worktree with no packet still shows in packet mode when it needs you, is ready to merge or has a builder
 // working: packets must not hide those signals. One chief's board (--chief-of) shows only its packets.
@@ -495,7 +490,9 @@ function view(frame: Frame) {
       text(frame, list.x + 1, y, "▌", s(b.color, bg)); text(frame, list.x + 1, y + 1, "▌", s(b.color, bg))
       let cx = text(frame, list.x + 3, y, ` ${b.glyph} ${b.word} `, s(c.bucket === "needs" ? C.bg : b.color, c.bucket === "needs" ? b.color : bg, { bold: true })) + 1
       const tag = `${c.ahead}↑${c.dirty ? ` ${c.dirty}✎` : ""}${c.pr ? ` #${c.pr.number}` : ""}`
-      cx = text(frame, cx, y, truncate(c.packet ? `${c.packet.id} · ${c.packet.title}` : c.branch, Math.max(6, lw - cx - tag.length - 4)), s(C.text, bg, { bold: true })) + 2
+      const col = c.session?.sessionId ? sessionColor(c.session.sessionId) : undefined
+      if (col) cx = text(frame, cx, y, "● ", s(col, bg, { bold: true }))
+      cx = text(frame, cx, y, truncate(cardName(c), Math.max(6, lw - cx - tag.length - 4)), s(col ?? C.text, bg, { bold: true })) + 2
       text(frame, list.x + lw - tag.length - 1, y, tag, s(C.sub, bg))
       const why = c.reasons.join(" · ")
       cx = text(frame, list.x + 5, y + 1, truncate(c.packet ? `${c.repo}/${c.packet.run}` : c.repo, 22), s(C.faint, bg)) + 2
@@ -537,12 +534,13 @@ function view(frame: Frame) {
     const it = all[state.cursor]
     if (it?.kind === "card") {
       const c = it.card
-      text(frame, d.x, y++, truncate(c.packet ? c.packet.title : c.branch, d.w), s(C.text, C.panel, { bold: true }))
+      text(frame, d.x, y++, truncate(cardName(c), d.w), s(C.text, C.panel, { bold: true }))
       const mv = nextMove(c)
       const mx = text(frame, d.x, y, " YOUR MOVE ", s(C.bg, mv.color, { bold: true })) + 1
       text(frame, mx, y++, truncate(mv.say, d.w - (mx - d.x)), s(mv.color, C.panel, { bold: true }))
       y++
       if (c.packet?.about) line("About", c.packet.about)
+      if (c.packet) line("Packet", c.session?.name ? `${c.packet.id} · ${c.packet.title}` : c.packet.id, C.sub)
       line("Branch", c.branch, C.sub)
       line("Repo", c.repo)
       const sess = c.session

@@ -15,6 +15,7 @@ import { matchesShortcut, runApp, split, text, paint, truncate, type Frame } fro
 // tui reads a plain number as a 256-palette index; truecolor must be "#rrggbb".
 const hex = (n?: number) => (n === undefined ? undefined : (`#${n.toString(16).padStart(6, "0")}` as `#${string}`))
 import { CLI, opt, SRC, STATE_DIR } from "../config.ts"
+import { sessionColor } from "../session-color.ts"
 // --session NAME|ID: show only one Rex session (for demos and screenshots).
 const ONLY = opt("--session")[0]
 const SNAPSHOT = join(SRC, "lua/snapshot.lua")
@@ -30,26 +31,6 @@ type Pane = {
 }
 type Row = { pane: Pane; rec?: StatusRecord; state: string; title: string; app: string; project: string; ctx: number; stale: boolean; color?: number }
 
-// Claude Code's /color choice is saved in the transcript as "agentColor". Cached; re-read every 30 s.
-const SESSION_COLORS: Record<string, number> = { red: 0xff6b6b, blue: 0x5fa8ff, green: 0x5fd38d, yellow: 0xf5d061, purple: 0xb48cff, orange: 0xff9f43, pink: 0xff7eb6, cyan: 0x4dd8e6 }
-const colorCache = new Map<string, { at: number; color?: number }>()
-function sessionColor(sessionId: string): number | undefined {
-  const hit = colorCache.get(sessionId)
-  if (hit && Date.now() - hit.at < 30_000) return hit.color
-  let color: number | undefined
-  try {
-    const root = join(homedir(), ".claude/projects")
-    for (const d of readdirSync(root)) {
-      let t = ""
-      try { t = readFileSync(join(root, d, `${sessionId}.jsonl`), "utf8") } catch { continue }
-      const all = [...t.matchAll(/"agentColor":"(\w+)"/g)]
-      color = SESSION_COLORS[all.at(-1)?.[1] ?? ""]
-      break
-    }
-  } catch {}
-  colorCache.set(sessionId, { at: Date.now(), color })
-  return color
-}
 
 // Palette: dark surfaces, one accent per meaning.
 const C = {
