@@ -589,22 +589,44 @@ function view(frame: Frame) {
   }
 
   if (state.keys) {
-    // Key overlay: every key, one line each; any key closes it.
-    const box = { x: main.x + 2, y: main.y + 1, columns: Math.min(main.columns - 4, 72), rows: Math.min(main.rows - 2, KEYS.length + 4) }
+    // Key overlay: every key, then what each card state means; long lines wrap; any key closes it.
+    const bw = Math.min(main.columns - 4, 76)
+    const rows: { k: string; t: string; col: number; head?: boolean }[] = []
+    const add = (title: string, list: [string, string][], col: (k: string) => number) => {
+      rows.push({ k: title, t: "", col: C.accent, head: true })
+      for (const [k, what] of list) wrapWords(what, Math.max(10, bw - 18)).forEach((l, i) => rows.push({ k: i ? "" : k, t: l, col: col(k) }))
+      rows.push({ k: "", t: "", col: C.text })
+    }
+    add("KEYS", KEYS, () => C.accent)
+    add("CARDS", CARD_HELP, (k) => Object.values(B).find((b) => k.endsWith(b.word))?.color ?? C.accent)
+    const box = { x: main.x + 2, y: main.y + 1, columns: bw, rows: Math.min(main.rows - 2, rows.length + 2) }
     paint(frame, box, s(C.text, C.sel))
-    text(frame, box.x + 2, box.y + 1, "KEYS", s(C.accent, C.sel, { bold: true }))
-    KEYS.forEach(([k, what], i) => {
-      if (box.y + 3 + i >= box.y + box.rows) return
-      text(frame, box.x + 2, box.y + 3 + i, k.padEnd(12), s(C.accent, C.sel, { bold: true }))
-      text(frame, box.x + 14, box.y + 3 + i, truncate(what, box.columns - 16), s(C.text, C.sel))
+    const fit = box.rows - 2, more = rows.length > fit
+    keysOff = Math.min(keysOff, Math.max(0, rows.length - fit))
+    rows.slice(keysOff, keysOff + fit).forEach((r, i) => {
+      const y = box.y + 1 + i
+      text(frame, box.x + 2, y, r.k.padEnd(14), s(r.col, C.sel, { bold: true }))
+      if (!r.head) text(frame, box.x + 16, y, truncate(r.t, box.columns - 18), s(C.text, C.sel))
     })
-    text(frame, 1, foot.y, "any key closes", s(C.faint))
+    text(frame, 1, foot.y, more ? `↑↓ scroll (${keysOff + 1}–${Math.min(rows.length, keysOff + fit)} of ${rows.length}) · any other key closes` : "any key closes", s(C.faint))
     return
   }
   const help = footerKeys(all[state.cursor])
   text(frame, 1, foot.y, help, s(C.faint))
   if (state.flash) text(frame, Math.max(help.length + 3, W - state.flash.length - 1), foot.y, truncate(state.flash, W - help.length - 4), s(C.accent, C.bg, { bold: true }))
 }
+
+let keysOff = 0
+
+const CARD_HELP: [string, string][] = [
+  ["◆ NEEDS YOU", "the builder asks you something: a question in its return, a prompt it is waiting on, or failing checks"],
+  ["● WORKING", "the builder's session is running; nothing to do"],
+  ["✓ GOAL DONE", "returned with no questions: skim its notes (e), review the diff and merge (o)"],
+  ["✓ READY", "PR open and green, no return: your merge"],
+  ["◌ SILENT", "work but no running builder and no return: restart it (l) or review the branch"],
+  ["◌ NOT LAUNCHED", "packet written, no worktree yet: l launches it"],
+  ["✓ MERGED", "done; close-run cleans up its worktree and branch"],
+]
 
 const KEYS: [string, string][] = [
   ["↑↓ / click", "select a card"],
@@ -803,8 +825,11 @@ const app = runApp({
       return true
     }
     if (state.keys) {
+      // ↑↓ (or the wheel) scroll a help list taller than the pane; any other key closes it.
+      if (matchesShortcut(key, "down") || key.text === "j" || (key.name === "mouse" && key.mouse?.action === "scroll-down")) { keysOff++; return true }
+      if (matchesShortcut(key, "up") || key.text === "k" || (key.name === "mouse" && key.mouse?.action === "scroll-up")) { keysOff = Math.max(0, keysOff - 1); return true }
       if (key.name === "mouse" && key.mouse?.action !== "press") return false
-      state.keys = false
+      state.keys = false; keysOff = 0
       return true
     }
     const n = items().length

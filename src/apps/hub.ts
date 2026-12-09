@@ -592,24 +592,29 @@ function drawHelp(frame: Frame, main: any, foot: any, s: (fg: number, bg?: numbe
   text(frame, main.x + 2, main.y, "KEYS", s(C.accent, C.panel, { bold: true }))
   const menu = Object.entries(HUB!.commands ?? {}).map(([k, c]) => `${k} ${c.label}`).join(", ") || "none configured"
   const lines: [string, string][] = [
+    ["", "g s d w k o work on a task or a ledger line. Keys that message the hub are pressed twice: the first press shows the message."],
+    ["", ""],
     ["tab ←→", "switch column"], ["↑↓ j", "move"],
-    ["⏎", "task: overview · agent: read the result · hub asking: jump there · +N more: show/fold"],
-    ["g", "go: type the task (or ledger line) into the hub's prompt and jump there; add to it, press Enter (press twice)"],
-    ["s", "hand the task (or ledger line) to another session: pick one, it is typed there (not sent)"],
-    ["d", "done: the hub checks for evidence it is unfinished, then closes it or tells you what is missing (press twice)"],
-    ["w", "ask the hub for the task's status (press twice)"],
-    ["k", "snooze the task until tomorrow (press twice)"],
-    ["o", "recap: the hub sums up the item, what was done, decisions it needs from you and next steps (press twice)"],
-    ["t", "ask the hub to report a finished agent's result (press twice)"],
+    ["⏎", "a task's overview, an agent's result; on \"hub asking\", jump there; on +N more, show or fold them"],
+    ["g", "hand it to the hub: typed into its prompt, not sent; you land there to add to it and press Enter"],
+    ["s", "hand it to another session: pick one from the list; typed there, not sent"],
+    ["d", "done: the hub checks for evidence it is unfinished, then closes it or tells you what is missing"],
+    ["w", "ask the hub for its status"],
+    ["k", "snooze it until tomorrow"],
+    ["o", "recap: what was done, decisions the hub needs from you, next steps"],
+    ["t", "ask the hub to report a finished agent's result"],
     ["y", "jump to the hub when it is asking you something"],
     ["x", "mark an agent's result read / unread"],
     ["h", "jump to the hub"],
     ["m", `hub menu (${menu}): then the command's key twice; esc closes`],
     ["v", "move this cockpit: right → below → left → above → tab (remembered)"], ["?", "this list"], ["Q", "quit"],
   ]
-  lines.slice(0, Math.max(0, main.rows - 2)).forEach(([k, d], i) => {
+  const tw = Math.max(10, main.columns - 14)
+  // An entry with no key is a note across the full width; a key's description wraps under its own column.
+  const out = lines.flatMap(([k, d]) => (k ? wrap(d, tw) : wrap(d, main.columns - 4)).map((l, i) => ({ k: i ? "" : k, d: l, note: !k })))
+  out.slice(0, Math.max(0, main.rows - 2)).forEach(({ k, d, note }, i) => {
     text(frame, main.x + 2, main.y + 2 + i, k, s(C.amber, C.panel, { bold: true }))
-    text(frame, main.x + 12, main.y + 2 + i, truncate(d, main.columns - 14), s(C.text, C.panel))
+    text(frame, note ? main.x + 2 : main.x + 12, main.y + 2 + i, d, s(note ? C.sub : C.text, C.panel))
   })
   text(frame, 1, foot.y, "any key closes", s(C.faint))
 }
