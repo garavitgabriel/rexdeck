@@ -17,6 +17,7 @@
     "src",
     "examples",
     "templates",
+    "config.schema.json",
     "README.md",
     "LICENSE"
   ],
