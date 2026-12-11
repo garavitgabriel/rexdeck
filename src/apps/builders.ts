@@ -33,7 +33,7 @@ import { expand, loadConfig, opt, STATE_DIR } from "../config.ts"
 import { loadPackets as readPackets, readReturns, stem, type Packet as SharedPacket } from "../packets.ts"
 import { chiefPackets, liveStatus, resolveSession, touchedFiles } from "../chief.ts"
 import { sessionColor } from "../session-color.ts"
-import { printedLaunchLine } from "../launch-line.ts"
+import { printedLaunchLine, shellWrap } from "../launch-line.ts"
 const HOME = homedir()
 const CFG = loadConfig().builders
 const RETURNS = opt("--returns").length ? opt("--returns").map((p) => resolve(p)) : CFG.returns
@@ -490,6 +490,32 @@ function view(frame: Frame) {
   text(frame, Math.max(x + 1, W - right.length - 1), head.y, right, s(C.faint))
   text(frame, 0, rule.y, "─".repeat(W), s(C.rule))
 
+  // The launch-command view lets go of the mouse, so a plain drag selects the command in the terminal.
+  frame.mouse = !cmdView
+  if (cmdView) {
+    const v = cmdView
+    paint(frame, main, s(C.text, C.panel))
+    let y = main.y
+    const bottom = main.y + main.rows
+    text(frame, main.x + 2, y++, truncate(v.title, main.columns - 4), s(C.accent, C.panel, { bold: true }))
+    for (const m of v.meta) if (y < bottom) text(frame, main.x + 2, y++, truncate(m, main.columns - 4), s(C.sub, C.panel))
+    const w = Math.max(16, main.columns - 6)
+    v.items.forEach((it, i) => {
+      const sel = i === v.sel
+      y++
+      if (y >= bottom) return
+      const badge = v.copied === i ? (v.copyOk ? " ✓ copied " : " no clipboard tool: drag to select ") : ""
+      const head = `${sel ? "▶" : " "} ${v.items.length > 1 ? `${i + 1} · ` : ""}${it.head}`
+      text(frame, main.x + 1, y, truncate(head, main.columns - badge.length - 3), s(sel ? C.accent : C.sub, C.panel, { bold: sel }))
+      if (badge) text(frame, main.x + main.columns - badge.length - 1, y, badge, s(C.bg, v.copyOk ? 0x46a758 : 0xffb224, { bold: true }))
+      y++
+      // The command, wrapped so a drag-selected copy still pastes as one command; nothing else on its rows.
+      for (const l of shellWrap(it.cmd, w)) if (y < bottom) text(frame, main.x + 3, y++, l, s(sel ? C.text : C.sub, C.panel))
+    })
+    if (y + 1 < bottom) text(frame, main.x + 2, y + 1, "Drag to select works here too: the lines paste back as one command.", s(C.faint, C.panel))
+    text(frame, 1, foot.y, truncate(`⏎ copy${v.items.length > 1 ? " · ↑↓ pick" : ""} · drag selects · esc back`, W - 2), s(C.faint))
+    return
+  }
   if (reader) {
     paint(frame, main, s(C.text, C.panel))
     text(frame, main.x + 2, main.y, reader.title, s(C.accent, C.panel, { bold: true }))
@@ -500,9 +526,7 @@ function view(frame: Frame) {
       text(frame, main.x + 2, y, truncate(l.t, main.columns - 4), s(col, C.panel, { bold: l.kind === "h" }))
     })
     const toggle = reader.raw ? (reader.mode === "overview" ? "r = raw file  " : "r = overview  ") : ""
-    const copy = reader.copies ? (reader.copies.length > 1 ? reader.copies.map((_, i) => i + 1).join("/") + " = copy that one  " : "y = copy again  ") : ""
-    text(frame, 1, foot.y, `↑↓ / space scroll  ${toggle}${copy}esc back   ${reader.offset + 1}/${reader.lines.length}`, s(C.faint))
-    if (state.flash) text(frame, Math.max(60, W - state.flash.length - 1), foot.y, truncate(state.flash, W - 62), s(C.accent, C.bg, { bold: true }))
+    text(frame, 1, foot.y, `↑↓ / space scroll  ${toggle}esc back   ${reader.offset + 1}/${reader.lines.length}`, s(C.faint))
     return
   }
 
@@ -654,7 +678,7 @@ const KEYS: [string, string][] = [
   ["⏎", "jump to the builder's pane"],
   ["c", "jump to the chief's pane"],
   ["l", "launch the packet in a new tab (press twice)"],
-  ["y", "show the command that starts the packet's builder (the line its chief printed) and copy it"],
+  ["y", "show the command that starts the packet's builder (the line its chief printed) and copy it; in it ⏎ copies, and a drag selects"],
   ["p", "packet overview (r inside it shows the raw file)"],
   ["e", "read the return"],
   ["x", "mark the return handled (again to reopen)"],
@@ -719,7 +743,7 @@ async function act(kind: "jump" | "pr" | "ret") {
 function flash(m: string) { state.flash = m; app.redraw() }
 
 // In-board reader for packet and return files (esc closes).
-let reader: null | { title: string; lines: RLine[]; offset: number; mode?: "overview" | "raw"; raw?: RLine[]; overview?: RLine[]; copies?: string[] } = null
+let reader: null | { title: string; lines: RLine[]; offset: number; mode?: "overview" | "raw"; raw?: RLine[]; overview?: RLine[] } = null
 type RLine = { t: string; kind: "h" | "meta" | "bullet" | "text" | "blank" | "rule" }
 function wrapWords(t: string, w: number, indent = ""): string[] {
   const out: string[] = []
@@ -811,7 +835,7 @@ async function jumpChief() {
 
 /** Put text on the clipboard (macOS, Wayland or X). */
 function copyText(t: string): boolean {
-  for (const [cmd, args] of [["pbcopy", []], ["wl-copy", []], ["xclip", ["-selection", "clipboard"]]] as [string, string[]][]) {
+  for (const [cmd, args] of [["pbcopy", []], ["/usr/bin/pbcopy", []], ["wl-copy", []], ["xclip", ["-selection", "clipboard"]]] as [string, string[]][]) {
     try { execFileSync(cmd, args, { input: t, stdio: ["pipe", "ignore", "ignore"], timeout: 5000 }); return true } catch {}
   }
   return false
@@ -833,23 +857,16 @@ function showLaunch() {
   const wt = c.path && existsSync(c.path) ? c.path : ""
   const rest = full.replace(/^.*\bcd\s[^&]+&&\s*/, "")
   const copies = wt && rest !== full ? [`cd ${shq(wt)} && ${rest}`, full] : [full]
-  const W = readerWidth()
-  const lines: RLine[] = []
-  const src = printed ? `printed by ${printed.name || "session " + printed.sessionId.slice(0, 8)} ${ago(printed.at)}` : "the packet's launch: line, run from its repo"
-  lines.push({ t: src, kind: "meta" })
-  if (c.session) lines.push({ t: "a builder is running in its worktree now: ⏎ jumps there", kind: "meta" })
-  const block = (head: string, cmd: string) => {
-    lines.push({ t: "", kind: "blank" }); lines.push({ t: head, kind: "h" })
-    for (const l of wrapWords(cmd, W)) lines.push({ t: l, kind: "text" })
-  }
-  if (copies.length > 1) {
-    block("1 · THE WORKTREE EXISTS: START THE BUILDER INSIDE IT (copied)", copies[0]!)
-    block("2 · THE FULL LINE AS PRINTED (makes the worktree; fails now that it exists)", copies[1]!)
-  } else block("PASTE IN A NEW TAB (copied)", copies[0]!)
-  const ok = copyText(copies[0]!)
-  reader = { title: `launch · ${p.id}`, lines, offset: 0, copies }
-  flash(ok ? "copied to the clipboard" : "no clipboard tool found — select the text instead")
+  const meta = [printed ? `printed by ${printed.name || "session " + printed.sessionId.slice(0, 8)} ${ago(printed.at)}` : "the packet's launch: line, run from its repo"]
+  if (c.session) meta.push("a builder is running in its worktree now: ⏎ on the board jumps there")
+  const entries = copies.length > 1
+    ? [{ head: "the worktree exists: start the builder inside it", cmd: copies[0]! }, { head: "the full line as printed (makes the worktree; fails now that it exists)", cmd: copies[1]! }]
+    : [{ head: "paste in a new tab", cmd: copies[0]! }]
+  cmdView = { title: `launch · ${p.id}`, meta, items: entries, sel: 0, copied: 0, copyOk: copyText(copies[0]!) }
 }
+
+// y's view: the commands that start a packet's builder. ⏎ copies the selected one; the mouse is let go.
+let cmdView: null | { title: string; meta: string[]; items: { head: string; cmd: string }[]; sel: number; copied: number; copyOk: boolean } = null
 
 let armed = 0
 async function launch() {
@@ -879,13 +896,20 @@ const app = runApp({
   view,
   mouse: true,
   keys: (key) => {
+    if (cmdView) {
+      const v = cmdView
+      const copy = (i: number) => { if (v.items[i]) { v.sel = i; v.copied = i; v.copyOk = copyText(v.items[i]!.cmd) } }
+      if (matchesShortcut(key, "escape") || key.text === "q") cmdView = null
+      else if (matchesShortcut(key, "up") || key.text === "k") v.sel = Math.max(0, v.sel - 1)
+      else if (matchesShortcut(key, "down") || key.text === "j") v.sel = Math.min(v.items.length - 1, v.sel + 1)
+      else if (matchesShortcut(key, "enter") || key.text === "y" || key.text === "c") copy(v.sel)
+      else if (/^[1-9]$/.test(key.text ?? "")) copy(Number(key.text) - 1)
+      else return false
+      return true
+    }
     if (reader) {
       const r = reader
-      if (r.copies && (key.text === "y" || /^[1-9]$/.test(key.text ?? ""))) {
-        const i = key.text === "y" ? 0 : Number(key.text) - 1
-        if (r.copies[i]) flash(copyText(r.copies[i]!) ? `copied ${r.copies.length > 1 ? i + 1 : "the command"}` : "no clipboard tool found — select the text instead")
-      }
-      else if (matchesShortcut(key, "escape") || key.text === "q" || key.text === "p" || key.text === "e") reader = null
+      if (matchesShortcut(key, "escape") || key.text === "q" || key.text === "p" || key.text === "e") reader = null
       else if (key.text === "r" && r.raw && r.overview) { r.mode = r.mode === "overview" ? "raw" : "overview"; r.lines = r.mode === "raw" ? r.raw : r.overview; r.offset = 0 }
       else if (matchesShortcut(key, "down") || key.text === "j" || (key.name === "mouse" && key.mouse?.action === "scroll-down")) r.offset = Math.min(Math.max(0, r.lines.length - 5), r.offset + (key.name === "mouse" ? 3 : 1))
       else if (matchesShortcut(key, "up") || key.text === "k" || (key.name === "mouse" && key.mouse?.action === "scroll-up")) r.offset = Math.max(0, r.offset - (key.name === "mouse" ? 3 : 1))

@@ -84,3 +84,35 @@ export function printedLaunchLine(packetFile: string): PrintedLine | undefined {
   cache.set(packetFile, { key, hit })
   return hit
 }
+
+/** A shell command as lines no wider than `w` that paste back as the same command, so selecting the drawn
+ *  lines with the mouse is safe. A break between words ends the line with " \" (the next line is indented);
+ *  inside double quotes, or inside one long word, with "\" (the shell drops a backslash-newline there); inside
+ *  single quotes with "'\", and the next line reopens the quote. */
+export function shellWrap(cmd: string, w: number): string[] {
+  const W = Math.max(16, w) - 3
+  const out: string[] = []
+  let chars: string[] = [], before: string[] = [] // each piece of the line and the quote it starts in
+  let q = ""
+  for (let i = 0; i < cmd.length; i++) {
+    let ch = cmd[i]!
+    const st = q
+    if (ch === "\\" && q !== "'" && i + 1 < cmd.length) ch += cmd[++i]! // an escape pair never splits
+    else if (!q && (ch === '"' || ch === "'")) q = ch
+    else if (q && ch === q) q = ""
+    chars.push(ch); before.push(st)
+    if (chars.join("").length <= W) continue
+    let cut = -1
+    for (let k = chars.length - 1; k > 0; k--) if (chars[k] === " " && before[k] === "") { cut = k; break }
+    if (cut > 0) {
+      out.push(chars.slice(0, cut).join("") + " \\")
+      chars = ["  ", ...chars.slice(cut + 1)]; before = ["", ...before.slice(cut + 1)]
+    } else if (q === "'") {
+      out.push(chars.join("") + "'\\"); chars = ["'"]; before = [""]
+    } else {
+      out.push(chars.join("") + "\\"); chars = []; before = []
+    }
+  }
+  if (chars.length) out.push(chars.join(""))
+  return out
+}
