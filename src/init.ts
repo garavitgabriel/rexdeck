@@ -8,11 +8,12 @@ import { dirname, join } from "node:path"
 import { CONFIG_PATH, HOME, SRC, argv, expand, opt } from "./config.ts"
 
 const DRY = argv().includes("--dry-run")
-const RETURNS_SHOWN = opt("--returns")[0] ?? "~/.local/share/rexdeck/returns"
-const RETURNS = expand(RETURNS_SHOWN)
+// A relative --returns is resolved here, so the config names one folder wherever the board runs.
+const RETURNS = expand(opt("--returns")[0] ?? "~/.local/share/rexdeck/returns")
 const TEMPLATES_FROM = join(SRC, "../templates")
 const TEMPLATES_TO = join(process.env.XDG_CONFIG_HOME ?? join(HOME, ".config"), "rexdeck/templates")
 const tilde = (p: string) => (p.startsWith(HOME + "/") ? "~" + p.slice(HOME.length) : p)
+const RETURNS_SHOWN = tilde(RETURNS)
 /** One line per thing written: "wrote x", or with --dry-run "would write x". */
 const say = (verb: [string, string], path: string) => console.log(`${DRY ? "would " + verb[0] : verb[1]} ${tilde(path)}`)
 
