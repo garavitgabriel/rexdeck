@@ -19,7 +19,7 @@
 // truth. One card per packet, joined to its builder by the packet's own frontmatter — branch →
 // worktree → live session, and a return whose `packet:` names it. Adds NOT LAUNCHED and MERGED.
 
-import { execFile } from "node:child_process"
+import { execFile, execFileSync } from "node:child_process"
 import { moveSelf } from "../place.ts"
 import { readFileSync, readdirSync, statSync, existsSync, realpathSync, mkdirSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
@@ -33,6 +33,7 @@ import { expand, loadConfig, opt, STATE_DIR } from "../config.ts"
 import { loadPackets as readPackets, readReturns, stem, type Packet as SharedPacket } from "../packets.ts"
 import { chiefPackets, liveStatus, resolveSession, touchedFiles } from "../chief.ts"
 import { sessionColor } from "../session-color.ts"
+import { printedLaunchLine } from "../launch-line.ts"
 const HOME = homedir()
 const CFG = loadConfig().builders
 const RETURNS = opt("--returns").length ? opt("--returns").map((p) => resolve(p)) : CFG.returns
@@ -286,7 +287,7 @@ function nextMove(c: Card): { say: string; color: number } {
   const q = c.ret?.open.length ?? 0, d = c.ret?.decisions.length ?? 0
   const amber = 0xffb224, green = 0x62c073, blue = 0x52a8ff
   switch (c.bucket) {
-    case "notlaunched": return { say: c.packet?.launch ? "launch it — press l twice" : "paste the packet's launch line", color: 0x7cc4ff }
+    case "notlaunched": return { say: c.packet?.launch ? "launch it — press l twice" : "y shows its launch line to paste", color: 0x7cc4ff }
     case "merged": return { say: c.path && existsSync(c.path) ? "done — remove the worktree when its session is closed" : "done", color: green }
     case "working": return { say: "nothing — the builder is working", color: blue }
     case "silent": return { say: c.session ? "builder stopped without a return — ⏎ jump in" : c.path && existsSync(c.path) ? "builder isn't running — l (twice) restarts it in its worktree" : "work sits on the branch with no worktree — review it, open a PR or drop it", color: 0xff6166 }
@@ -313,7 +314,7 @@ function retCounts(r: Ret) {
 
 function triage(c: Card) {
   const r = c.reasons
-  if (c.bucket === "notlaunched") { r.push(c.packet?.launch ? "ready to launch · l launches it" : "no worktree yet · paste its launch line"); return }
+  if (c.bucket === "notlaunched") { r.push(c.packet?.launch ? "ready to launch · l launches it" : "no worktree yet · y shows its launch line"); return }
   if (c.bucket === "merged") { if (!r.length) r.push("merged · done"); return }
   if (c.bucket === "silent" && !(c.path && existsSync(c.path))) return // work on a branch with no worktree (set in scanRepo)
   if (c.packet && c.ret && !handled.has(c.ret.file)) {
@@ -499,7 +500,9 @@ function view(frame: Frame) {
       text(frame, main.x + 2, y, truncate(l.t, main.columns - 4), s(col, C.panel, { bold: l.kind === "h" }))
     })
     const toggle = reader.raw ? (reader.mode === "overview" ? "r = raw file  " : "r = overview  ") : ""
-    text(frame, 1, foot.y, `↑↓ / space scroll  ${toggle}esc back   ${reader.offset + 1}/${reader.lines.length}`, s(C.faint))
+    const copy = reader.copies ? (reader.copies.length > 1 ? reader.copies.map((_, i) => i + 1).join("/") + " = copy that one  " : "y = copy again  ") : ""
+    text(frame, 1, foot.y, `↑↓ / space scroll  ${toggle}${copy}esc back   ${reader.offset + 1}/${reader.lines.length}`, s(C.faint))
+    if (state.flash) text(frame, Math.max(60, W - state.flash.length - 1), foot.y, truncate(state.flash, W - 62), s(C.accent, C.bg, { bold: true }))
     return
   }
 
@@ -651,6 +654,7 @@ const KEYS: [string, string][] = [
   ["⏎", "jump to the builder's pane"],
   ["c", "jump to the chief's pane"],
   ["l", "launch the packet in a new tab (press twice)"],
+  ["y", "show the command that starts the packet's builder (the line its chief printed) and copy it"],
   ["p", "packet overview (r inside it shows the raw file)"],
   ["e", "read the return"],
   ["x", "mark the return handled (again to reopen)"],
@@ -667,13 +671,14 @@ function footerKeys(it?: Item): string {
   if (it?.kind === "ret") k.push("e return", "x handled")
   else if (it?.kind === "card") {
     const c = it.card
-    if (c.bucket === "notlaunched") { if (c.packet?.launch) k.push("l launch"); if (c.packet) k.push("p packet") }
-    else if (c.bucket === "merged") { if (c.packet) k.push("p packet"); if (c.ret) k.push("e return") }
+    if (c.bucket === "notlaunched") { if (c.packet?.launch) k.push("l launch"); if (c.packet) k.push("y command", "p packet") }
+    else if (c.bucket === "merged") { if (c.packet) k.push("p packet", "y command"); if (c.ret) k.push("e return") }
     else {
       if (c.ret) k.push("e return", "x handled")
       if (c.session) k.push("⏎ builder")
       if (c.pr) k.push("o PR")
       if (c.packet && !c.ret) k.push("p packet")
+      if (c.packet) k.push("y command")
     }
   }
   if (state.all) k.push("a leave clean-up view")
@@ -714,7 +719,7 @@ async function act(kind: "jump" | "pr" | "ret") {
 function flash(m: string) { state.flash = m; app.redraw() }
 
 // In-board reader for packet and return files (esc closes).
-let reader: null | { title: string; lines: RLine[]; offset: number; mode?: "overview" | "raw"; raw?: RLine[]; overview?: RLine[] } = null
+let reader: null | { title: string; lines: RLine[]; offset: number; mode?: "overview" | "raw"; raw?: RLine[]; overview?: RLine[]; copies?: string[] } = null
 type RLine = { t: string; kind: "h" | "meta" | "bullet" | "text" | "blank" | "rule" }
 function wrapWords(t: string, w: number, indent = ""): string[] {
   const out: string[] = []
@@ -804,6 +809,48 @@ async function jumpChief() {
   await jumpPid(c.chief.pid, `chief ${c.packet!.chief}`)
 }
 
+/** Put text on the clipboard (macOS, Wayland or X). */
+function copyText(t: string): boolean {
+  for (const [cmd, args] of [["pbcopy", []], ["wl-copy", []], ["xclip", ["-selection", "clipboard"]]] as [string, string[]][]) {
+    try { execFileSync(cmd, args, { input: t, stdio: ["pipe", "ignore", "ignore"], timeout: 5000 }); return true } catch {}
+  }
+  return false
+}
+const shq = (p: string) => (/^[\w@%+=:,./~-]+$/.test(p) ? p : `'${p.replace(/'/g, `'\\''`)}'`)
+
+/** y: the command that starts the selected packet's builder, launched or not. The line its chief printed in
+ *  chat (found in the chief's transcript), else the packet's own `launch:` line run from its repo. When the
+ *  worktree already exists, also the part after it, run from inside the worktree. The one that works now is
+ *  copied to the clipboard. */
+function showLaunch() {
+  const it = items()[state.cursor]
+  const c = it?.kind === "card" ? it.card : undefined
+  const p = c?.packet
+  if (!c || !p) return flash("pick a packet card")
+  const printed = printedLaunchLine(p.file)
+  const full = printed?.line || (p.launch ? `cd ${shq(p.repo)} && ${p.launch}` : "")
+  if (!full) return flash("no launch line: the packet has none and no session printed one for it")
+  const wt = c.path && existsSync(c.path) ? c.path : ""
+  const rest = full.replace(/^.*\bcd\s[^&]+&&\s*/, "")
+  const copies = wt && rest !== full ? [`cd ${shq(wt)} && ${rest}`, full] : [full]
+  const W = readerWidth()
+  const lines: RLine[] = []
+  const src = printed ? `printed by ${printed.name || "session " + printed.sessionId.slice(0, 8)} ${ago(printed.at)}` : "the packet's launch: line, run from its repo"
+  lines.push({ t: src, kind: "meta" })
+  if (c.session) lines.push({ t: "a builder is running in its worktree now: ⏎ jumps there", kind: "meta" })
+  const block = (head: string, cmd: string) => {
+    lines.push({ t: "", kind: "blank" }); lines.push({ t: head, kind: "h" })
+    for (const l of wrapWords(cmd, W)) lines.push({ t: l, kind: "text" })
+  }
+  if (copies.length > 1) {
+    block("1 · THE WORKTREE EXISTS: START THE BUILDER INSIDE IT (copied)", copies[0]!)
+    block("2 · THE FULL LINE AS PRINTED (makes the worktree; fails now that it exists)", copies[1]!)
+  } else block("PASTE IN A NEW TAB (copied)", copies[0]!)
+  const ok = copyText(copies[0]!)
+  reader = { title: `launch · ${p.id}`, lines, offset: 0, copies }
+  flash(ok ? "copied to the clipboard" : "no clipboard tool found — select the text instead")
+}
+
 let armed = 0
 async function launch() {
   const it = items()[state.cursor]
@@ -834,7 +881,11 @@ const app = runApp({
   keys: (key) => {
     if (reader) {
       const r = reader
-      if (matchesShortcut(key, "escape") || key.text === "q" || key.text === "p" || key.text === "e") reader = null
+      if (r.copies && (key.text === "y" || /^[1-9]$/.test(key.text ?? ""))) {
+        const i = key.text === "y" ? 0 : Number(key.text) - 1
+        if (r.copies[i]) flash(copyText(r.copies[i]!) ? `copied ${r.copies.length > 1 ? i + 1 : "the command"}` : "no clipboard tool found — select the text instead")
+      }
+      else if (matchesShortcut(key, "escape") || key.text === "q" || key.text === "p" || key.text === "e") reader = null
       else if (key.text === "r" && r.raw && r.overview) { r.mode = r.mode === "overview" ? "raw" : "overview"; r.lines = r.mode === "raw" ? r.raw : r.overview; r.offset = 0 }
       else if (matchesShortcut(key, "down") || key.text === "j" || (key.name === "mouse" && key.mouse?.action === "scroll-down")) r.offset = Math.min(Math.max(0, r.lines.length - 5), r.offset + (key.name === "mouse" ? 3 : 1))
       else if (matchesShortcut(key, "up") || key.text === "k" || (key.name === "mouse" && key.mouse?.action === "scroll-up")) r.offset = Math.max(0, r.offset - (key.name === "mouse" ? 3 : 1))
@@ -869,6 +920,7 @@ const app = runApp({
     else if (key.text === "p") { const c = items()[state.cursor]; if (c?.kind === "card" && c.card.packet) openPacket(c.card.packet.file); else flash("not a packet") }
     else if (key.text === "?") state.keys = true
     else if (key.text === "l") void launch()
+    else if (key.text === "y") showLaunch()
     else if (key.text === "c") void jumpChief()
     else if (key.text === "e") void act("ret")
     else if (key.text === "x") {
