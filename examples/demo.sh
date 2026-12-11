@@ -256,13 +256,13 @@ for (const a of agents) {
 // Agent 2 finished, the hub got the notification and reported it to you.
 rows.push({ type: "user", timestamp: at(30), message: { role: "user", content: `<task-notification><task-id>${agents[1].id}</task-id><status>completed</status></task-notification>` } })
 rows.push({ type: "assistant", timestamp: at(29), message: { id: "msg_rep_1", role: "assistant", model: "claude-opus-4-1", content: [{ type: "text", text: "Support summary is in: declined cards lead, then slow search." }], usage: { input_tokens: 6, cache_read_input_tokens: 80000, cache_creation_input_tokens: 500, output_tokens: 150 } } })
-// Agent 3 finished after that; its notification arrived and the hub never said anything about it.
-rows.push({ type: "user", timestamp: at(5), message: { role: "user", content: `<task-notification><task-id>${agents[2].id}</task-id><status>completed</status></task-notification>` } })
 // The hub wrote the docs-search packet and printed its launch line in chat; the packet itself has no launch: line,
 // so the builders board's y key finds the line here.
 const d = new Date(), day = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`
 const docsPacket = join(H, "notes/returns", `${day}-140000-shop-docs-search-builder.md`)
 rows.push({ type: "assistant", timestamp: at(4), message: { id: "msg_launch_1", role: "assistant", model: "claude-opus-4-1", content: [{ type: "text", text: `Packet written. Paste this in a new tab:\n\n\`\`\`\ncd ${join(H, "code/shop")} && git worktree add -b r2/docs-search ../shop-wt/r2-docs-search main && cd ../shop-wt/r2-docs-search && claude "/goal ${docsPacket}"\n\`\`\`` }], usage: { input_tokens: 6, cache_read_input_tokens: 81000, cache_creation_input_tokens: 400, output_tokens: 120 } } })
+// Agent 3 finished after that (and after the launch line below); its notification arrived and the hub never said anything about it.
+rows.push({ type: "user", timestamp: at(3), message: { role: "user", content: `<task-notification><task-id>${agents[2].id}</task-id><status>completed</status></task-notification>` } })
 writeFileSync(tpath, jsonl(rows))
 JS
 

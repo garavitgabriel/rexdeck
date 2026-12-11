@@ -12,6 +12,7 @@ view() { # name, text that must appear, args…
   if sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g' "$OUT/$name.raw" | tr -d '\r' | grep -q "$want"; then echo "ok    $name"; else echo "FAIL  $name (no \"$want\")"; fail=1; fi
 }
 view hub "NEEDS YOU" hub atlas
+view hub-unreported "not reported" hub atlas
 view builders "NOT LAUNCHED" builders
 view builders-notes "multi-word search" builders
 view context "CONTEXT" context c3e5a7b9-0000-4000-8000-000000000003
