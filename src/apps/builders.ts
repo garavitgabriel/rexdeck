@@ -43,7 +43,7 @@ const RECENT_DAYS = Number(opt("--days")[0] ?? CFG.days)
 // ── data ─────────────────────────────────────────────────────────────────────────────────
 type Packet = SharedPacket & { about: string }
 type Ret = { file: string; title: string; branch: string; packet: string; repo: string; at: number; open: string[]; gaps: string[]; decisions: string[]; deviations: string[] }
-type PR = { number: number; state: string; isDraft: boolean; reviewDecision: string; baseRefName: string; url: string; title: string; checks: "pass" | "fail" | "pending" | "none"; updatedAt: string }
+type PR = { number: number; state: string; isDraft: boolean; reviewDecision: string; baseRefName: string; url: string; title: string; checks: "pass" | "fail" | "pending" | "none"; updatedAt: string; headRefOid?: string }
 type Card = {
   bucket: "needs" | "goaldone" | "ready" | "working" | "silent" | "cleanup" | "quiet" | "notlaunched" | "merged"
   packet?: Packet; chief?: { status: string; pid: number; sessionId: string; since?: number }
@@ -237,7 +237,7 @@ async function scanRepo(repo: string, sessions: Map<string, any>, returns: Ret[]
   })).filter((w) => w.path && w.path !== repo).map((w) => { try { return { ...w, path: realpathSync(w.path) } } catch { return w } })
     .filter((w) => !skip.has(w.path))
   const main = (await sh("git", ["rev-parse", "--verify", "-q", "origin/main"], repo)).trim() ? "origin/main" : "main"
-  const prsRaw = await sh("gh", ["pr", "list", "--state", "all", "--limit", "100", "--json", "number,state,isDraft,reviewDecision,statusCheckRollup,baseRefName,headRefName,url,title,updatedAt"], repo)
+  const prsRaw = await sh("gh", ["pr", "list", "--state", "all", "--limit", "100", "--json", "number,state,isDraft,reviewDecision,statusCheckRollup,baseRefName,headRefName,headRefOid,url,title,updatedAt"], repo)
   const prs = new Map<string, PR>()
   try {
     for (const p of JSON.parse(prsRaw || "[]")) if (!prs.has(p.headRefName)) prs.set(p.headRefName, { ...p, checks: checksOf(p.statusCheckRollup) })
@@ -254,6 +254,13 @@ async function scanRepo(repo: string, sessions: Map<string, any>, returns: Ret[]
       const c: Card = { ...(await cardFor(w)), packet: p, ret, chief: chiefFor(p) }
       // Merged into main while the worktree still exists: done, the worktree can go.
       if (c.ahead === 0 && c.dirty === 0 && c.ret && (await ok("git", ["merge-base", "--is-ancestor", "HEAD", main], w.path))) { c.bucket = "merged"; c.reasons.push(c.session ? "returned · nothing left here · exit its session, then the worktree can go" : "merged into main · worktree can go") }
+      // A squash merge leaves HEAD off main, so its merged PR says it instead, when the worktree still holds the
+      // commit that was merged and nothing since. Questions left in the return were read before the merge: notes now.
+      else if (c.pr?.state === "MERGED" && c.dirty === 0 && c.session?.status !== "busy" && c.session?.status !== "waiting" && (!c.pr.headRefOid || (await sh("git", ["rev-parse", "HEAD"], w.path)).trim() === c.pr.headRefOid)) {
+        const q = c.ret?.open.length ?? 0
+        c.bucket = "merged"
+        c.reasons.push(`PR #${c.pr.number} merged${q ? ` · ${q} question${q > 1 ? "s" : ""} left in its return (e)` : ""} · ${c.session ? "exit its session, then the worktree can go" : "worktree can go"}`)
+      }
       return c
     }
     const exists = (await sh("git", ["rev-parse", "--verify", "-q", `refs/heads/${p.branch}`], repo)).trim()
