@@ -1,4 +1,5 @@
 {
+  "$schema": "../config.schema.json",
   "defaultHub": "myhub",
   "builders": {
     "returns": [
@@ -8,7 +9,13 @@
     "scanRoot": "~/Projects",
     "days": 14,
     "silentHours": 3,
-    "every": 30
+    "every": 30,
+    "questionPattern": "question|needs? you|to decide|blocked on",
+    "headings": {
+      "decisions": "decision|unilateral|\\bcalls?\\b",
+      "deviations": "deviation",
+      "shipped": "shipped"
+    }
   },
   "hubs": {
     "myhub": {

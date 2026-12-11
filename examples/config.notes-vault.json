@@ -1,4 +1,5 @@
 {
+  "$schema": "../config.schema.json",
   "defaultHub": "daily",
   "builders": {
     "returns": ["~/notes/handoffs"],

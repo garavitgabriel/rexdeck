@@ -1,0 +1,394 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/rexdeck/rexdeck/config.schema.json",
+  "title": "rexdeck config",
+  "description": "Settings for every rexdeck view: ~/.config/rexdeck/config.json or the file $REXDECK_CONFIG names. Every key is optional.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "Editor hint pointing at this schema; ignored by rexdeck."
+    },
+    "defaultHub": {
+      "type": "string",
+      "description": "Key under hubs that ctrl+b m and `rexdeck hub` open when no hub is named."
+    },
+    "builders": {
+      "type": "object",
+      "description": "Settings for the builders board (rexdeck builders).",
+      "additionalProperties": false,
+      "properties": {
+        "returns": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Folders of builder return files (*return*.md)."
+        },
+        "repos": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Repos to scan for worktrees; empty means every repo under scanRoot with more than one worktree."
+        },
+        "packets": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Folders of packet files; with packets the board shows one card per packet."
+        },
+        "scanRoot": {
+          "type": "string",
+          "description": "Where to look for repos when repos is empty (default ~/Projects)."
+        },
+        "days": {
+          "type": "number",
+          "description": "How many days back returns count (default 14)."
+        },
+        "silentHours": {
+          "type": "number",
+          "description": "Quiet hours before a worktree with no session and no return is marked silent (default 3)."
+        },
+        "every": {
+          "type": "number",
+          "description": "Rescan interval in seconds (default 30)."
+        },
+        "questionPattern": {
+          "type": "string",
+          "description": "Regex (case-insensitive) a return's section heading must match for its bullets to be questions that put the card in NEEDS YOU."
+        },
+        "headings": {
+          "type": "object",
+          "description": "Regexes (case-insensitive) that pick a return's other sections by heading; unset ones keep their defaults.",
+          "additionalProperties": false,
+          "properties": {
+            "questions": {
+              "type": "string",
+              "description": "Question sections (NEEDS YOU); builders.questionPattern wins when both are set."
+            },
+            "decisions": {
+              "type": "string",
+              "description": "Decision sections, shown as notes (default decision|unilateral|\\bcalls?\\b)."
+            },
+            "deviations": {
+              "type": "string",
+              "description": "Deviation sections, shown as notes (default deviation)."
+            },
+            "shipped": {
+              "type": "string",
+              "description": "Sections listing what was shipped (default shipped)."
+            }
+          }
+        }
+      }
+    },
+    "keys": {
+      "type": "object",
+      "description": "Extra or changed ctrl+b key bindings for `rexdeck keys`: key name → where a view opens.",
+      "additionalProperties": {
+        "type": "object",
+        "description": "One key binding.",
+        "additionalProperties": false,
+        "properties": {
+          "view": {
+            "enum": [
+              "agents",
+              "builders",
+              "context",
+              "hub"
+            ],
+            "description": "The view the key opens."
+          },
+          "open": {
+            "enum": [
+              "right",
+              "left",
+              "below",
+              "above",
+              "tab"
+            ],
+            "description": "Where the view opens relative to the pane."
+          },
+          "size": {
+            "type": "number",
+            "description": "Percent of the pane the split takes."
+          },
+          "args": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Arguments passed to the view; {block} is the pane the key was pressed in."
+          }
+        },
+        "required": [
+          "view",
+          "open"
+        ]
+      }
+    },
+    "hubs": {
+      "type": "object",
+      "description": "All-day hub (chief) sessions: hub key → its settings.",
+      "additionalProperties": {
+        "$ref": "#/$defs/hub"
+      }
+    }
+  },
+  "$defs": {
+    "hub": {
+      "type": "object",
+      "description": "One hub: an all-day chief session.",
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "type": "string",
+          "description": "Display name."
+        },
+        "sessionMatch": {
+          "type": "string",
+          "description": "Regex tested against Claude session names to find the hub (default: the hub's key)."
+        },
+        "state": {
+          "type": "object",
+          "description": "Where the hub keeps its state.",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "enum": [
+                "kv",
+                "markdown-ledger"
+              ],
+              "description": "kv = key: value lines; markdown-ledger = ## sections of bullets picked by sections."
+            },
+            "path": {
+              "type": "string",
+              "description": "Path of the state file."
+            }
+          },
+          "required": [
+            "kind",
+            "path"
+          ]
+        },
+        "tasks": {
+          "type": "object",
+          "description": "Optional task list.",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "enum": [
+                "pipe"
+              ],
+              "description": "pipe = \"- id | status | owner | area | due | added | text\" lines."
+            },
+            "path": {
+              "type": "string",
+              "description": "Path of the task file."
+            },
+            "waitingStatuses": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Statuses shown as waiting."
+            },
+            "activeStatuses": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Statuses shown as in progress."
+            },
+            "doneStatuses": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Statuses shown under DONE TODAY when the text mentions today's date (default [\"done\"])."
+            },
+            "yourOwner": {
+              "type": "string",
+              "description": "Owner value that marks a task as yours."
+            },
+            "yourStatuses": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Statuses of your own tasks that count as open."
+            }
+          },
+          "required": [
+            "kind",
+            "path"
+          ]
+        },
+        "tickEvery": {
+          "type": "number",
+          "description": "Minutes between the hub's ticks."
+        },
+        "relays": {
+          "type": "object",
+          "description": "Folder of relay files; the newest is shown.",
+          "additionalProperties": false,
+          "properties": {
+            "dir": {
+              "type": "string",
+              "description": "Folder of relay files."
+            },
+            "glob": {
+              "type": "string",
+              "description": "File pattern for relay files (e.g. relay-*.md)."
+            }
+          },
+          "required": [
+            "dir"
+          ]
+        },
+        "returns": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Folders of builder return files."
+        },
+        "relayAt": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          },
+          "minItems": 2,
+          "maxItems": 2,
+          "description": "Context % at which the hub relays: [warn, urgent]."
+        },
+        "sections": {
+          "type": "object",
+          "description": "Markdown-ledger headings for each group (matched loosely, case-insensitive).",
+          "additionalProperties": false,
+          "properties": {
+            "waiting": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Headings whose bullets wait on you."
+            },
+            "running": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Headings whose bullets are running."
+            },
+            "elsewhere": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Headings owned by other sessions or people."
+            },
+            "done": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Headings whose bullets are done today."
+            }
+          }
+        },
+        "commands": {
+          "type": "object",
+          "description": "Hub menu (m key): key → text typed into the hub's pane.",
+          "additionalProperties": {
+            "type": "object",
+            "description": "One menu command.",
+            "additionalProperties": false,
+            "properties": {
+              "label": {
+                "type": "string",
+                "description": "Menu label."
+              },
+              "send": {
+                "type": "string",
+                "description": "Text typed into the hub's pane."
+              }
+            },
+            "required": [
+              "label",
+              "send"
+            ]
+          }
+        },
+        "itemCommands": {
+          "type": "object",
+          "description": "Text typed into the hub for the selected item; {id} and {text} are filled in.",
+          "additionalProperties": false,
+          "properties": {
+            "g": {
+              "type": "string",
+              "description": "Wording for the g item key."
+            },
+            "d": {
+              "type": "string",
+              "description": "Wording for the d item key."
+            },
+            "w": {
+              "type": "string",
+              "description": "Wording for the w item key."
+            },
+            "k": {
+              "type": "string",
+              "description": "Wording for the k item key."
+            },
+            "t": {
+              "type": "string",
+              "description": "Wording for the t item key."
+            },
+            "o": {
+              "type": "string",
+              "description": "Wording for the o item key."
+            },
+            "lg": {
+              "type": "string",
+              "description": "Wording for the lg item key."
+            },
+            "lw": {
+              "type": "string",
+              "description": "Wording for the lw item key."
+            },
+            "ld": {
+              "type": "string",
+              "description": "Wording for the ld item key."
+            },
+            "lk": {
+              "type": "string",
+              "description": "Wording for the lk item key."
+            },
+            "lo": {
+              "type": "string",
+              "description": "Wording for the lo item key."
+            },
+            "s": {
+              "type": "string",
+              "description": "Wording for the s item key."
+            }
+          }
+        },
+        "draftKeys": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Item keys that type without pressing Enter and jump you to the hub's prompt (default [\"g\"])."
+        }
+      },
+      "required": [
+        "label"
+      ]
+    }
+  }
+}

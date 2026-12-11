@@ -89,6 +89,8 @@ Settings live in `~/.config/rexdeck/config.json`, or in the file `$REXDECK_CONFI
 
 Command-line flags override these: `--repo PATH`, `--returns DIR`, `--packets DIR`, `--hours N`, `--days N`, `--every SECONDS`.
 
+**Return headings and the schema.** Builders title a return's sections in their own words, so sections are picked by regex (case-insensitive) on their `## ` heading. `questionPattern` (default `question|needs? you|to decide|blocked on`) decides which sections hold questions: their bullets put the card in NEEDS YOU. `headings` sets the others: `decisions` (default `decision|unilateral|\bcalls?\b`), `deviations` (default `deviation`) and `shipped` (default `shipped`); `headings.questions` is the same as `questionPattern`. Every config key is described in `config.schema.json` at the repo root: point your editor at it with `"$schema"`, and `rexdeck doctor` checks your config against it, printing each unknown key, wrong type or unknown `kind` with its JSON path (it exits 1 only when the file is not valid JSON).
+
 **One chief's board.** `rexdeck builders --chief-of TARGET` shows only one chief's packets, with that chief's name and status on the CHIEF row. `TARGET` is a Rex block, a pid, a Claude session id or `self`. A packet is the chief's when the session's own tool calls named the packet or one of its returns (read from its transcript, so it survives renaming the session), or when the packet's `chief:`/`from:` line contains the session's name without a trailing relay number (`"Shop Chief 2"` matches `Shop Chief`), which covers a fresh session that has not touched anything yet. With no match it shows every packet and says so. Bind it to a key with `"args": ["--chief-of", "{block}"]` (see Install above).
 
 ### Packets

@@ -39,14 +39,25 @@ export type HubConfig = {
   draftKeys?: string[]
 }
 
+/** Regex strings (case-insensitive) that pick a builder return's "## " sections by meaning. */
+export type ReturnHeadings = { questions: string; decisions: string; deviations: string; shipped: string }
+
 export type Config = {
-  builders: { returns: string[]; repos: string[]; packets?: string[]; scanRoot: string; days: number; silentHours: number; every: number }
+  builders: {
+    returns: string[]; repos: string[]; packets?: string[]; scanRoot: string; days: number; silentHours: number; every: number
+    /** Regex (case-insensitive) a return's section heading must match for its bullets to count as questions (NEEDS YOU). */
+    questionPattern: string
+    /** Headings for the other return sections; a partial object keeps the defaults for the rest. */
+    headings: ReturnHeadings
+  }
   hubs: Record<string, HubConfig>
   defaultHub?: string
 }
 
+export const DEFAULT_HEADINGS: ReturnHeadings = { questions: "question|needs? you|to decide|blocked on", decisions: "decision|unilateral|\\bcalls?\\b", deviations: "deviation", shipped: "shipped" }
+
 const DEFAULTS: Config = {
-  builders: { returns: [], repos: [], scanRoot: "~/Projects", days: 14, silentHours: 3, every: 30 },
+  builders: { returns: [], repos: [], scanRoot: "~/Projects", days: 14, silentHours: 3, every: 30, questionPattern: DEFAULT_HEADINGS.questions, headings: DEFAULT_HEADINGS },
   hubs: {},
 }
 
@@ -57,7 +68,14 @@ export function loadConfig(): Config {
   if (existsSync(CONFIG_PATH)) {
     try { user = JSON.parse(readFileSync(CONFIG_PATH, "utf8")) } catch (e) { console.error(`rexdeck: bad config ${CONFIG_PATH}: ${(e as Error).message}`) }
   }
-  const cfg: Config = { ...DEFAULTS, ...user, builders: { ...DEFAULTS.builders, ...(user.builders ?? {}) }, hubs: user.hubs ?? {} }
+  const ub = (user.builders ?? {}) as Partial<Config["builders"]>
+  const cfg: Config = {
+    ...DEFAULTS, ...user, hubs: user.hubs ?? {},
+    builders: { ...DEFAULTS.builders, ...ub, headings: { ...DEFAULT_HEADINGS, ...(ub.headings ?? {}) } },
+  }
+  // questionPattern is the short way to set headings.questions; it wins when both are set.
+  if (typeof ub.questionPattern === "string") cfg.builders.headings.questions = ub.questionPattern
+  cfg.builders.questionPattern = cfg.builders.headings.questions
   cfg.builders.returns = cfg.builders.returns.map(expand)
   cfg.builders.repos = cfg.builders.repos.map(expand)
   cfg.builders.scanRoot = expand(cfg.builders.scanRoot)

@@ -29,7 +29,7 @@ import { matchesShortcut, runApp, split, text, paint, truncate, type Frame } fro
 // tui reads a plain number as a 256-palette index; truecolor must be "#rrggbb".
 const hex = (n?: number) => (n === undefined ? undefined : (`#${n.toString(16).padStart(6, "0")}` as `#${string}`))
 
-import { expand, loadConfig, opt, STATE_DIR } from "../config.ts"
+import { DEFAULT_HEADINGS, expand, loadConfig, opt, STATE_DIR } from "../config.ts"
 import { loadPackets as readPackets, readReturns, stem, type Packet as SharedPacket } from "../packets.ts"
 import { chiefPackets, liveStatus, resolveSession, touchedFiles } from "../chief.ts"
 import { sessionColor } from "../session-color.ts"
@@ -42,7 +42,7 @@ const RECENT_DAYS = Number(opt("--days")[0] ?? CFG.days)
 
 // ── data ─────────────────────────────────────────────────────────────────────────────────
 type Packet = SharedPacket & { about: string }
-type Ret = { file: string; title: string; branch: string; packet: string; repo: string; at: number; open: string[]; gaps: string[]; decisions: string[]; deviations: string[] }
+type Ret = { file: string; title: string; branch: string; packet: string; repo: string; at: number; open: string[]; gaps: string[]; decisions: string[]; deviations: string[]; shipped: string[] }
 type PR = { number: number; state: string; isDraft: boolean; reviewDecision: string; baseRefName: string; url: string; title: string; checks: "pass" | "fail" | "pending" | "none"; updatedAt: string; headRefOid?: string }
 type Card = {
   bucket: "needs" | "goaldone" | "ready" | "working" | "silent" | "cleanup" | "quiet" | "notlaunched" | "merged"
@@ -73,9 +73,15 @@ async function discoverRepos(): Promise<string[]> {
 // Builders title a return's sections in their own words ("Gaps / open", "Decisions (say them if asked)",
 // "Unilateral calls"), so headings are matched by meaning. Only questions stop the run (NEEDS YOU); open gaps,
 // decisions and deviations are notes to read while reviewing.
-const QUESTION_H = /question|for gabriel|needs? (you|gabriel)|to decide|blocked on/i
+// The question, decision, deviation and shipped headings come from config (builders.questionPattern / builders.headings).
+const headingRe = (k: keyof typeof DEFAULT_HEADINGS) => {
+  try { return new RegExp(CFG.headings[k], "i") } catch { console.error(`rexdeck: bad builders heading pattern for ${k}; using the default`); return new RegExp(DEFAULT_HEADINGS[k], "i") }
+}
+const QUESTION_H = headingRe("questions")
 const GAPS_H = /\bopen\b|\bgaps?\b|unverified|not (fixed|proven|verified)|watch for|follow.?ups?|caveats?|\brisks?\b/i
-const DECISION_H = /decision|unilateral|\bcalls?\b/i
+const DECISION_H = headingRe("decisions")
+const DEVIATION_H = headingRe("deviations")
+const SHIPPED_H = headingRe("shipped")
 
 /** Top-level bullets under every "## " heading matching `heading` (and not `not`). Sub-bullets belong to their parent. */
 function section(body: string, heading: RegExp, not?: RegExp): string[] {
@@ -127,7 +133,7 @@ function loadReturns(): Ret[] {
       if (at < cutoff && opt("--returns").length === 0 && out.length > 400) continue
       out.push({
         file: p, title: (get("title") || f).replace(/^Builder return —\s*/i, ""), branch: get("branch"), packet: get("packet"), repo: get("repo") || get("origin_project"), at,
-        open: section(raw, QUESTION_H), gaps: section(raw, GAPS_H, QUESTION_H), decisions: section(raw, DECISION_H), deviations: section(raw, /deviation/i),
+        open: section(raw, QUESTION_H), gaps: section(raw, GAPS_H, QUESTION_H), decisions: section(raw, DECISION_H), deviations: section(raw, DEVIATION_H), shipped: section(raw, SHIPPED_H),
       })
     }
   }
