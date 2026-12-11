@@ -142,8 +142,12 @@ const PACKET_DIRS = PACKETS_CONFIGURED.filter(existsSync)
 const CHIEF_OF = opt("--chief-of")[0]
 const CHIEF = CHIEF_OF ? resolveSession(CHIEF_OF) : undefined
 let chiefNote = ""
+/** repo + branch of every loaded packet, any chief's: a worktree on one of these branches belongs to that packet. */
+let packetBranches = new Set<string>()
+const branchKey = (repo: string, branch: string) => `${repo}\0${branch}`
 async function loadPackets(): Promise<Packet[]> {
   const all = readPackets(PACKET_DIRS, readReturns(RETURNS)).map((p) => ({ ...p, about: firstSentence(sectionText(p.raw, /^(why|goal|context)\b/i).join(" ")) }))
+  packetBranches = new Set(all.map((p) => branchKey(p.repo, p.branch)))
   if (!CHIEF_OF) return all
   if (!CHIEF) { chiefNote = `no Claude session found for ${CHIEF_OF}; showing every packet`; return all }
   const mine = chiefPackets(CHIEF, all)
@@ -239,7 +243,12 @@ async function scanRepo(repo: string, sessions: Map<string, any>, returns: Ret[]
     for (const p of JSON.parse(prsRaw || "[]")) if (!prs.has(p.headRefName)) prs.set(p.headRefName, { ...p, checks: checksOf(p.statusCheckRollup) })
   } catch {}
   const packetCards: Card[] = await Promise.all(packets.map(async (p) => {
-    const w = wts.find((x) => x.branch === p.branch) ?? wts.find((x) => samePath(x.path, p.worktree))
+    // By branch first. By the packet's worktree path only when that worktree's branch is not another packet's:
+    // a chief that reuses a finished builder's folder for a new packet must not give the old packet the new
+    // builder (the same session showed on two cards).
+    const otherPackets = (x: { branch: string }) => x.branch !== p.branch && packetBranches.has(branchKey(p.repo, x.branch))
+    const w = wts.find((x) => x.branch === p.branch) ?? wts.find((x) => samePath(x.path, p.worktree) && !otherPackets(x))
+    const reused = !w && wts.some((x) => samePath(x.path, p.worktree) && otherPackets(x))
     const ret = returns.find((r) => r.packet === p.id || stem(r.packet || "") === p.id) ?? returns.find((r) => p.notes && (stem(r.packet || "") === p.run || stem(r.file) === p.run) && (!r.branch || r.branch === p.branch)) ?? returns.find((r) => r.branch === p.branch)
     if (w) {
       const c: Card = { ...(await cardFor(w)), packet: p, ret, chief: chiefFor(p) }
@@ -253,6 +262,7 @@ async function scanRepo(repo: string, sessions: Map<string, any>, returns: Ret[]
     const c: Card = { bucket: "notlaunched", repo: basename(repo), path: p.worktree, branch: p.branch, ahead: 0, dirty: 0, lastCommit: 0, pr, ret, reasons: [], packet: p, chief: chiefFor(p) }
     if (p.status === "merged" || p.status === "closed" || pr?.state === "MERGED" || (merged && exists && ret)) c.bucket = "merged"
     // Returned, and its branch and worktree are already gone: finished and cleaned up.
+    else if (ret && !exists && reused) { c.bucket = "merged"; c.reasons.push("returned · branch removed · its worktree folder now holds another packet") }
     else if (ret && !exists && !(p.worktree && existsSync(p.worktree))) { c.bucket = "merged"; c.reasons.push("returned · branch and worktree already removed") }
     // Its branch has work but no worktree (removed, or never made here): launched, not "not launched".
     else if (exists && !merged) {
