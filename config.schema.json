@@ -57,7 +57,7 @@
         },
         "questionPattern": {
           "type": "string",
-          "description": "Regex (case-insensitive) a return's section heading must match for its bullets to be questions that put the card in NEEDS YOU."
+          "description": "Regex (case-insensitive) a return's section heading must match for its bullets to be questions, shown on the card and in YOUR MOVE."
         },
         "headings": {
           "type": "object",
@@ -66,7 +66,7 @@
           "properties": {
             "questions": {
               "type": "string",
-              "description": "Question sections (NEEDS YOU); builders.questionPattern wins when both are set."
+              "description": "Question sections; builders.questionPattern wins when both are set."
             },
             "decisions": {
               "type": "string",

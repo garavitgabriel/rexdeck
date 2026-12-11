@@ -45,7 +45,7 @@ export type ReturnHeadings = { questions: string; decisions: string; deviations:
 export type Config = {
   builders: {
     returns: string[]; repos: string[]; packets?: string[]; scanRoot: string; days: number; silentHours: number; every: number
-    /** Regex (case-insensitive) a return's section heading must match for its bullets to count as questions (NEEDS YOU). */
+    /** Regex (case-insensitive) a return's section heading must match for its bullets to count as questions (shown on the card and in YOUR MOVE). */
     questionPattern: string
     /** Headings for the other return sections; a partial object keeps the defaults for the rest. */
     headings: ReturnHeadings

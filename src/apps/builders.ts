@@ -42,7 +42,7 @@ const RECENT_DAYS = Number(opt("--days")[0] ?? CFG.days)
 
 // ── data ─────────────────────────────────────────────────────────────────────────────────
 type Packet = SharedPacket & { about: string }
-type Ret = { file: string; title: string; branch: string; packet: string; repo: string; at: number; open: string[]; gaps: string[]; decisions: string[]; deviations: string[]; shipped: string[] }
+type Ret = { file: string; title: string; branch: string; packet: string; repo: string; at: number; open: string[]; left: string[]; gaps: string[]; decisions: string[]; deviations: string[]; shipped: string[] }
 type PR = { number: number; state: string; isDraft: boolean; reviewDecision: string; baseRefName: string; url: string; title: string; checks: "pass" | "fail" | "pending" | "none"; updatedAt: string; headRefOid?: string }
 type Card = {
   bucket: "needs" | "goaldone" | "ready" | "working" | "silent" | "cleanup" | "quiet" | "notlaunched" | "merged"
@@ -78,6 +78,8 @@ const headingRe = (k: keyof typeof DEFAULT_HEADINGS) => {
   try { return new RegExp(CFG.headings[k], "i") } catch { console.error(`rexdeck: bad builders heading pattern for ${k}; using the default`); return new RegExp(DEFAULT_HEADINGS[k], "i") }
 }
 const QUESTION_H = headingRe("questions")
+// A section saying the goal was not met ("What is left", "Not done"): the only return content that makes a card NEEDS YOU.
+const LEFT_H = /what('?s| is)? left|left to do|not (done|finished|met)|unfinished|incomplete|remaining work/i
 const GAPS_H = /\bopen\b|\bgaps?\b|unverified|not (fixed|proven|verified)|watch for|follow.?ups?|caveats?|\brisks?\b/i
 const DECISION_H = headingRe("decisions")
 const DEVIATION_H = headingRe("deviations")
@@ -133,7 +135,7 @@ function loadReturns(): Ret[] {
       if (at < cutoff && opt("--returns").length === 0 && out.length > 400) continue
       out.push({
         file: p, title: (get("title") || f).replace(/^Builder return —\s*/i, ""), branch: get("branch"), packet: get("packet"), repo: get("repo") || get("origin_project"), at,
-        open: section(raw, QUESTION_H), gaps: section(raw, GAPS_H, QUESTION_H), decisions: section(raw, DECISION_H), deviations: section(raw, DEVIATION_H), shipped: section(raw, SHIPPED_H),
+        open: section(raw, QUESTION_H), left: section(raw, LEFT_H, QUESTION_H), gaps: section(raw, GAPS_H, new RegExp(`${QUESTION_H.source}|${LEFT_H.source}`, "i")), decisions: section(raw, DECISION_H), deviations: section(raw, DEVIATION_H), shipped: section(raw, SHIPPED_H),
       })
     }
   }
@@ -318,10 +320,14 @@ function nextMove(c: Card): { say: string; color: number } {
     case "ready": return { say: "merge it — o opens the PR (checks green)", color: green }
     case "goaldone": {
       const notes = (c.ret?.gaps.length ?? 0) + (c.ret?.decisions.length ?? 0) + (c.ret?.deviations.length ?? 0)
+      const then = c.pr?.state === "OPEN" ? "merge (o opens the PR)" : "merge"
+      if (q) return { say: `goal done — answer ${q} question${q > 1 ? "s" : ""} (e, ⏎ replies in the builder), then ${then}`, color: amber }
       return { say: `goal done — ${notes ? "skim its notes (e), " : ""}${c.pr?.state === "OPEN" ? "review the diff and merge (o opens the PR)" : "review the branch and open a PR"}`, color: green }
     }
   }
   if (c.session?.status === "waiting") return { say: "the builder is waiting on a prompt — ⏎ to answer it", color: amber }
+  const left = c.ret?.left.length ?? 0
+  if (left) return { say: `goal not met — ${left} thing${left > 1 ? "s" : ""} left (e); ⏎ to continue in the builder, or l relaunches it`, color: amber }
   if (q) return { say: `answer ${q} question${q > 1 ? "s" : ""} — ⏎ to reply in the builder, then merge`, color: amber }
   if (d) return { say: `check ${d} decision${d > 1 ? "s" : ""} it made alone, then merge (x when handled)`, color: amber }
   if (c.ret) return { say: "returned clean — review the diff and merge", color: green }
@@ -332,7 +338,7 @@ function nextMove(c: Card): { say: string; color: number } {
 /** "1 question · 4 open · 7 decisions · 3 deviations", nonzero parts only. */
 function retCounts(r: Ret) {
   const p = (k: number, w: string, pl = w + "s") => k ? `${k} ${k > 1 ? pl : w}` : ""
-  return [p(r.open.length, "question"), r.gaps.length ? `${r.gaps.length} open` : "", p(r.decisions.length, "decision"), p(r.deviations.length, "deviation")].filter(Boolean).join(" · ") || "clean"
+  return [r.left.length ? `${r.left.length} left` : "", p(r.open.length, "question"), r.gaps.length ? `${r.gaps.length} open` : "", p(r.decisions.length, "decision"), p(r.deviations.length, "deviation")].filter(Boolean).join(" · ") || "clean"
 }
 
 function triage(c: Card) {
@@ -342,13 +348,14 @@ function triage(c: Card) {
   if (c.bucket === "silent" && !(c.path && existsSync(c.path))) return // work on a branch with no worktree (set in scanRepo)
   if (c.packet && c.ret && !handled.has(c.ret.file)) {
     if (c.session?.status === "waiting") r.push(`builder waiting for ${c.session.waitingFor ?? "you"}`)
-    const n = c.ret.open.length + c.ret.gaps.length + c.ret.decisions.length + c.ret.deviations.length
-    const q = c.ret.open.length, failing = c.pr?.state === "OPEN" && c.pr.checks === "fail"
+    const n = c.ret.left.length + c.ret.open.length + c.ret.gaps.length + c.ret.decisions.length + c.ret.deviations.length
+    const left = c.ret.left.length, failing = c.pr?.state === "OPEN" && c.pr.checks === "fail"
     const prNote = c.pr?.state === "OPEN" ? ` · PR #${c.pr.number} ${failing ? "checks failing" : c.pr.checks === "pending" ? "checks running" : "green"}` : ""
-    r.push(`${q || c.session?.status === "busy" ? "returned" : "goal done"} · ${n ? retCounts(c.ret) : "clean"}${prNote}`)
-    // Only a question, a builder waiting on a prompt or failing checks need you. Decisions and deviations are notes
-    // to read while reviewing, so a return without questions is a finished goal: yours to review and merge.
-    c.bucket = c.session?.status === "busy" ? "working" : c.session?.status === "waiting" || q || failing ? "needs" : "goaldone"
+    r.push(`${left ? "goal not met" : c.session?.status === "busy" ? "returned" : "goal done"} · ${n ? retCounts(c.ret) : "clean"}${prNote}`)
+    // NEEDS YOU means the builder cannot go on without you: it waits on a prompt, its checks fail, or its return says
+    // the goal was not met. A finished goal stays GOAL DONE even when the return asks the chief something: the
+    // questions show as a count and in YOUR MOVE. Decisions and deviations are notes to read while reviewing.
+    c.bucket = c.session?.status === "busy" ? "working" : c.session?.status === "waiting" || left || failing ? "needs" : "goaldone"
     return
   }
   // Returned and already handled (a chief read it): the goal is done even if the builder's session is still open.
@@ -637,6 +644,7 @@ function view(frame: Frame) {
       // Commits only when they need attention: uncommitted work, or commits with nobody reporting on them.
       if (c.dirty || (c.ahead && !c.ret && !c.session)) line("Commits", `${c.ahead} ahead of main · ${c.dirty} uncommitted · last ${ago(c.lastCommit)}`, 0xffcf70)
       if (c.pr) line("PR", `#${c.pr.number} ${c.pr.state.toLowerCase()}${c.pr.isDraft ? " draft" : ""} · checks ${c.pr.checks} · review ${c.pr.reviewDecision?.toLowerCase() || "none"} · base ${c.pr.baseRefName}`)
+      list2("Left to do", c.ret?.left ?? [], 0xff6166)
       list2("Open questions", c.ret?.open ?? [], 0xffb224)
       list2("Open (known gaps)", c.ret?.gaps ?? [], 0xffcf70)
       list2("Unilateral decisions", c.ret?.decisions ?? [], 0xffcf70)
@@ -649,6 +657,7 @@ function view(frame: Frame) {
       line("branch", r.branch || "—")
       line("file", basename(r.file), C.sub)
       line("returned", ago(r.at))
+      list2("Left to do", r.left, 0xff6166)
       list2("Open questions", r.open, 0xffb224)
       list2("Open (known gaps)", r.gaps, 0xffcf70)
       list2("Unilateral decisions", r.decisions, 0xffcf70)

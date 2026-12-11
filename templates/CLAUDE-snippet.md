@@ -29,8 +29,11 @@ even if the work is incomplete:
   ## Unilateral decisions
   - <calls you made without asking, or none>
 
+  ## What is left
+  - <only if the goal was not met: what is still to do; this marks the packet as needing a person, or none>
+
   ## Open questions
-  - <only what needs a person to decide; each one marks the packet as needing them, or none>
+  - <what a person should decide before merging; shown on the finished card, or none>
   ```
 - One bullet per item, `- none` when a section is empty.
 - Commit your work on your branch first. Do not push or merge unless the packet says so.

@@ -20,7 +20,8 @@ packet: r1-01
     packet       the packet's id; joins the return to its packet card
 
   Sections: one bullet per item. A bullet that is just `none` counts as empty.
-  Any bullet under Open questions turns the card to NEEDS YOU; the other sections are notes to read.
+  A bullet under What is left (the goal was not met) turns the card to NEEDS YOU. Open questions keep a finished
+  card at GOAL DONE and show in its YOUR MOVE line; the other sections are notes to read.
 -->
 ## Shipped
 - One line per thing that landed, with the commit or file.
@@ -30,6 +31,9 @@ packet: r1-01
 
 ## Unilateral decisions
 - none
+
+## What is left
+- none (only when the goal was not met: what is still to do)
 
 ## Open questions
 - none
