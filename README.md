@@ -19,7 +19,7 @@ rexdeck reads what Claude Code writes to `~/.claude` (sessions, transcripts, the
 ## Install
 
 ```sh
-git clone <this repo's URL> rexdeck
+git clone https://github.com/garavitgabriel/rexdeck rexdeck
 cd rexdeck
 npm install
 npm link            # puts `rexdeck` on your PATH
@@ -32,6 +32,16 @@ rexdeck doctor      # checks node, rex, gh and your config
 ```json
 "keys": { "shift+c": { "view": "builders", "open": "right", "size": 50, "args": ["--chief-of", "{block}"] } }
 ```
+
+## Start here
+
+New to this setup? `rexdeck init` writes a starter config to `~/.config/rexdeck/config.json` (only if there is none), makes a returns folder (`~/.local/share/rexdeck/returns`, or `--returns DIR`), copies three templates to `~/.config/rexdeck/templates/` and prints the next steps. `--dry-run` shows what it would write.
+
+The templates (also in [`templates/`](templates/)) are the formats the builders board reads:
+
+- [`packet.md`](templates/packet.md): one task for one builder, saved in a repo as `packets/<run>/<nn>-<name>.md`. Add that repo's `packets` folder to `builders.packets` in the config.
+- [`return.md`](templates/return.md): what a builder writes into the returns folder when it finishes.
+- [`CLAUDE-snippet.md`](templates/CLAUDE-snippet.md): paste it into a repo's `CLAUDE.md` so builder sessions write that return file.
 
 ## The four views
 
