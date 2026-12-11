@@ -38,7 +38,7 @@ export const stem = (f: string) => basename(f).replace(/\.md$/i, "").replace(/[-
 
 function frontmatter(raw: string) {
   const fm = raw.match(/^---\n([\s\S]*?)\n---/)?.[1]
-  const get = (k: string) => fm?.match(new RegExp(`^${k}:\\s*(.*)$`, "m"))?.[1]?.trim().replace(/^["']|["']$/g, "") ?? ""
+  const get = (k: string) => fm?.match(new RegExp(`^${k}:\\s*(.*)$`, "m"))?.[1]?.trim().replace(/^(["'])(.*)\1$/, "$2") ?? ""
   return { fm, get }
 }
 

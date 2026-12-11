@@ -121,7 +121,7 @@ function loadReturns(): Ret[] {
       const st = statSync(p)
       const raw = readFileSync(p, "utf8")
       const fm = raw.match(/^---\n([\s\S]*?)\n---/)?.[1] ?? ""
-      const get = (k: string) => fm.match(new RegExp(`^${k}:\\s*(.*)$`, "m"))?.[1]?.trim().replace(/^["']|["']$/g, "") ?? ""
+      const get = (k: string) => fm.match(new RegExp(`^${k}:\\s*(.*)$`, "m"))?.[1]?.trim().replace(/^(["'])(.*)\1$/, "$2") ?? ""
       const at = Date.parse(get("returned_at").replace(" ", "T")) || st.mtimeMs
       if (at < cutoff && opt("--returns").length === 0 && out.length > 400) continue
       out.push({
