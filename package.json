@@ -21,6 +21,11 @@
     "LICENSE"
   ],
   "scripts": {
-    "test": "sh test/smoke.sh"
+    "test": "sh test/smoke.sh",
+    "typecheck": "tsc -p ."
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5",
+    "typescript": "^7.0.2"
   }
 }

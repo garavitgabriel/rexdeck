@@ -155,6 +155,8 @@ sh examples/demo.sh --stop   # stops the background processes that stand in for 
 
 The fake sessions are `sleep` processes, so they look alive to rexdeck until you run `--stop`. `rexdeck agents` reads real Rex panes, so it has no demo.
 
+`npm test` runs the smoke test; `npm run typecheck` checks the types with `tsc` (CI runs both).
+
 ## License
 
 MIT

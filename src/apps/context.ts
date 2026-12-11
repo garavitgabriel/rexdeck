@@ -13,7 +13,7 @@ import { runApp, split, text, paint, truncate, type Frame } from "tui"
 // tui reads a plain number as a 256-palette index; truecolor must be "#rrggbb".
 const hex = (n?: number) => (n === undefined ? undefined : (`#${n.toString(16).padStart(6, "0")}` as `#${string}`))
 const HOME = homedir()
-let arg = process.argv[2]
+let arg: string | undefined = process.argv[2]
 // A Rex block id (from the ctrl+b c binding): resolve the Claude process running in that pane.
 let PANE = arg?.startsWith("block:") ? arg : ""
 if (arg?.startsWith("block:")) {

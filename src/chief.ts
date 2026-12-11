@@ -90,7 +90,7 @@ export function touchedFiles(transcript: string): Set<string> {
 }
 
 /** The packets that belong to the chief session, and why (for the log line). */
-export function chiefPackets(s: ChiefSession, packets: Packet[]): { packets: Packet[]; byTouch: number; byName: number } {
+export function chiefPackets<P extends Packet>(s: ChiefSession, packets: P[]): { packets: P[]; byTouch: number; byName: number } {
   const touched = [...touchedFiles(s.transcript)].map(stem)
   const key = chiefKey(liveStatus(s).name || s.name)
   let byTouch = 0, byName = 0
