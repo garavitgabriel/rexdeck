@@ -1,6 +1,5 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/rexdeck/rexdeck/config.schema.json",
   "title": "rexdeck config",
   "description": "Settings for every rexdeck view: ~/.config/rexdeck/config.json or the file $REXDECK_CONFIG names. Every key is optional.",
   "type": "object",
