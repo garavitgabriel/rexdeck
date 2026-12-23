@@ -848,7 +848,7 @@ launch: git worktree add ../shop-wt/r1-03-receipts -b r1/03-receipts && cd ../sh
 EOF
   git add . && git commit -qm "init shop + r1 packets"
   if [ -n "$live" ]; then claude_md; fi
-  shop_files && git add . && git commit -qm "docs, the weekly report and prices"
+  shop_files && mkdir -p site && cp "$EX/demo-landing.html" site/index.html && git add . && git commit -qm "docs, the weekly report, prices and the landing page"
   git rev-parse HEAD > "$DEMO/start"
   # r1-01: launched, committed, returned with questions.
   git worktree add -q -b r1/01-checkout-retry "$H/code/shop-wt/r1-01-checkout-retry" main
