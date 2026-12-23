@@ -759,6 +759,9 @@ G="$OUT/inline120.0.all"; under=$(at "$G" "A bar chart"); mid="$((${under%;*} + 
 live inline-drag 120 "$N" "shots.md" "$(drag "$(at "$G" "Before it.")" "$mid" "$end")" "$(drag "$mid" "$under" "$end")"
 printf 'Before it.\n\nA bar chart\n\nAfter it.' | cmp -s - "$OUT/clip.1" && printf 'A bar chart\n\nAfter it.' | cmp -s - "$OUT/clip.2"; is inline-drag $? "$(cat "$OUT/clip.1" "$OUT/clip.2")"
 [ "$(blocks inline-drag.1.all)" = "$(blocks inline120.0.all)" ]; is inline-drag-draws $? "$(blocks inline-drag.1.all) rows of half blocks"
+# From the page to one of its pictures and back: that one alone, with its line of facts, and then the page as it was.
+live inline-opens 120 "$N" "shots.md" i '\r' b
+onscreen "$OUT/inline-opens.2.all" "chart.png · PNG · 32×20" && [ "$(blocks inline-opens.2.all)" = 10 ] && part inline-opens.3.all | cmp -s - "$OUT/inline.0"; is inline-opens-and-back $? "$(node "$OUT/page.mjs" screen "$OUT/inline-opens.3.all")"
 # In a pane that gets lower and narrower, 40% of its height is left; files.inlineImages.maxRows is another limit, and false leaves the text.
 during="(sleep 5; stty cols 70 rows 16 </dev/tty)"; live inline-small 120 "$N" "shots.md" ''; during=""
 rows1() { node "$OUT/page.mjs" screen "$OUT/$1" | awk '/[▀▄█]/ { n++ } /A bar chart/ { print n + 0; exit }'; } # the rows of the first picture
