@@ -1,13 +1,13 @@
 # Pictures and recordings of rexdeck
 
-The shot list for the README's pictures, for the person who presses the keys. Everything in the frame is made up: `examples/demo.sh --stage` builds a small world and opens it in a Rex session of its own. What Rex and macOS draw around it is real, so [check each frame](#check-every-frame) before you publish it.
+The shot list for the README's pictures, for the person who presses the keys. Everything the views show is made up: `examples/demo.sh --stage` builds a small world and opens it in a Rex session of its own. What Rex and macOS draw around it is real, so [check each frame](#check-every-frame) before you publish it.
 
 ## Set the stage
 
 ```sh
 sh examples/demo.sh --stage          # builds the world, opens the session "rexdeck demo" in the background
 sh examples/demo.sh --stage --show   # the same, and goes to it in every Rex app that is connected
-sh examples/demo.sh --stage --live   # the same with one more tab, work: a real Claude Code session, on your account
+sh examples/demo.sh --stage --live   # the same with one more tab, work: your own Claude Code, on your account
 sh examples/demo.sh --stage --stop   # closes it
 ```
 
@@ -15,25 +15,21 @@ Run them from another session, never from the stage. `--stage` again gives you a
 
 | Tab | What is in it |
 |---|---|
-| `work` | Only with `--live`. On the left a real Claude Code session, `atlas`, in the made-up project `shop`. On the right the builders board, and under it the files view, following. |
+| `work` | Only with `--live`. On the left your own Claude Code, in a session named `atlas`, in the made-up project `shop`. On the right, a little wider, the files view, following it, with `reports/weekly-signups.md` open. |
 | `files` | On the left a shell in a made-up project, `shop`. On the right the files view, with `reports/weekly-signups.md` open. |
 | `boards` | The builders board, the hub `atlas` and a context view, one over the other. |
 
-### The real session
+### The live stage
 
-It needs a sign-in of its own, once. Yours isn't used or read:
+`--stage --live` starts the `claude` on your `PATH` as you have it: your account, your settings, your plugins. It opens in `/tmp/rexdeck-demo/code/shop` with `--permission-mode acceptEdits`, so it edits files there without asking and asks for the rest as usual. Without `claude` on the `PATH` you get the plain stage and a message.
 
-```sh
-sh examples/demo.sh --stage --login
-```
+- **The first time,** Claude Code asks whether you trust the folder. Say yes before you record: the question shows the folder's real path.
+- **What it costs** is what your requests cost on your account. Nothing runs before you type.
+- **The model** is Claude Code's own choice. For another, `REXDECK_DEMO_MODEL=<model> sh examples/demo.sh --stage --live`.
+- **What it does** with a plain request is in the project's `CLAUDE.md`: a report is a chart and a file, not an answer in the chat.
+- **The tab must stay named `work`.** A web page finds its tab by the name, and in a tab without one it goes away while you record. If the name is lost: `rex window rename -s "rexdeck demo" WINDOW work`.
 
-Go to `rexdeck demo` and follow what its pane says: your browser opens and you say yes. Then `--stage --live`. The sign-in is Claude Code's, kept in `examples/demo/claude`, which git ignores, until `--logout`; a fresh stage keeps it. Don't show that pane in a picture.
-
-What it costs: every request you type is a few small requests to Claude Haiku on your account. Nothing runs before you type.
-
-What keeps you out of its screen: a config folder of its own (none of your settings, plugins, skills or status line), `IS_DEMO`, which hides the e-mail address and the organisation, no connectors from your account, and a home that really is in `/tmp/rexdeck-demo`, so that no path has your name in it. One thing stays, and you **cover it before publishing** if you mind it: the line under `Claude Code` at the top, which has the model and may have your plan. `/clear` doesn't take it away.
-
-Don't type `/status`, `/config`, `/usage` or `/login` there while you record: they are about your account.
+Before you record it, besides the steps below: **record a portion of the screen that starts under Claude Code's header.** The header shows the name of your plan, the model and the folder's path. Don't type `/status`, `/config` or `/usage` there: they are about your account.
 
 ### Before the first shot
 
@@ -54,31 +50,33 @@ For a still, press `cmd+shift+4`, then `space`, hold `option` and click the wind
 
 ## The shots
 
-The README should lead with A, B and C, in that order: a session at work, what it wrote, what it changed. They need `--stage --live`. The numbered ones need only the plain stage. Each of those starts from a fresh `--stage`, or from where the shot before it ended when that is said. Keys go to the files view: click its name line first, not its text. In a shot, `⏎` is Enter.
+The recording needs `--stage --live`. The numbered shots need only the plain stage. Each starts from a fresh `--stage`, or from where the shot before it ended when that is said. Keys go to the files view: click its name line first, not its text. In a shot, `⏎` is Enter.
 
-### A to C. A real session at work · tab `work`
+### The recording. A real session at work · `docs/demo-files.mp4`, `docs/demo-files.gif`
 
-You type, the session works, the views beside it show what happens. Click into the session, type one of these requests, `⏎`. Its words differ from take to take, so the shots say what to wait for, not what it will say.
+What it shows: a plain request becomes a report that opens by itself, is edited in place, and is seen as a page in a pane. This is the take the README has. It needs [the web pane](../webpane/README.md) built before the stage is opened.
 
-| | Type this | What the views then show |
-|---|---|---|
-| 1 | `Write a short report on lost carts, with a chart: carts saved at the first try, and with one more try.` | The board's `CHIEF` line has `atlas · working`. In the files view a chart opens, then the report, with the chart in it. The tree has both under `reports`. |
-| 2 | `Add one retry to saving the cart, with a test, and say what changed.` | `src/cart.ts` opens as it is changed, then its test, `src/cart.test.ts`. `M` and `D` show the difference. |
-| 3 | `Explain in docs/guides/coupons.md how coupons work, and link it from the docs index.` | The new page opens, then `docs/index.md` with one more link. `l` steps through its links. |
-| 4 | `Which channel grew most this week? Add a section about it to the weekly report.` | `reports/weekly-signups.md` is open already: the new section comes into the page, which stays where it is. |
+- Tab: `work`
+- In order:
+  1. Click into the session, type `Write a short report on lost carts, with a chart.` and `⏎`. Touch nothing: the chart and then the report open by themselves in the files view.
+  2. When the session is done, click the files view's name line. `e`, change a sentence of the report, `ctrl+s`, `Esc`.
+  3. `o`: the report as a page in a pane. `q` in that pane closes it.
+  4. Open `site/index.html` in the tree, then `o`: the shop's landing page in a pane.
+  5. Back in the files view, `e`, change the colour after `--accent:` near the top, `ctrl+s`: the page changes colour.
+  6. Open a picture, `reports/signups-by-channel.png`, then the moving one, `reports/onboarding.gif`.
+- The session's words and the report's name differ from take to take.
+- While you use the files view it doesn't follow. For another request leave the pane alone, and look for `following` in its header.
 
-- **A · `docs/live-work.png`**: request 1, while the session works: its steps on the left, `atlas · working` on the board, the chart in the files view.
-- **B · `docs/live-report.png`**: the same take, when it is done: the report with its chart on the right, the session's last two sentences on the left.
-- **C · `docs/live-changes.png`**: request 2. When it is done, click the files view's name line, then `M`, the arrows to `src/cart.ts`, `D`: the diff beside the session that made it. `check the keys against ? before shooting`
-- **A recording · `docs/live.gif`**: request 1 from the first letter to the last sentence. Cut the waiting, to under a minute.
+**Another take:** `/clear` in the session, then, from another Rex session, `sh examples/demo.sh --play --reset`. It takes away what the session and you wrote, changes to `site/index.html` too, and leaves the project's four changes.
 
-While you use the files view it doesn't follow. For the next request leave the pane alone, and look for `following` in its header.
+**The cut.** Two commands made the README's files from the recording:
 
-The board lists builders in worktrees. This session works in the main folder, so it has no card there, only the `CHIEF` line; the cards are the stand-ins'.
+```sh
+ffmpeg -ss 12 -i IN.mov -an -vf "fps=30,drawbox=x=316:y=37:w=116:h=24:color=0x121417:t=fill:enable='lt(t,31.8)',mpdecimate=hi=64*40:lo=64*12:frac=0.02:max=14,setpts=N/30/TB" -r 30 -c:v libx264 -crf 21 -pix_fmt yuv420p -movflags +faststart OUT.mp4
+ffmpeg -i OUT.mp4 -vf "fps=8,scale=880:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=96:stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle" OUT.gif
+```
 
-**Another take:** `/clear` in the session, then, from another Rex session, `sh examples/demo.sh --play --reset`. It puts the project back to how it was built.
-
-**If a step is refused:** the session may edit only the shop, and runs its commands in a sandbox without network. It doesn't ask, it says no. Type the request again in other words, or start a fresh stage.
+`mpdecimate` drops the frames where nothing moves, which is most of the waiting. `drawbox` covers the name of the plan for as long as Claude Code's header is on the screen. Where the box is, how long it stays (`31.8`) and where the cut starts (`-ss 12`) belong to that one recording: measure yours, or leave `drawbox` out if you recorded below the header.
 
 ### 1. Reading a report · `docs/files-reading.png`
 
@@ -88,7 +86,7 @@ What it shows: a report as a laid-out page, with its chart in it, beside the pro
 - Keys: none. It opens like this.
 - At the end: the tree with `reports` open and a dot at `weekly-signups.md`; on the right the title, the bar chart and the start of the table.
 
-### 2. Following a session's work · `docs/demo-files.gif`
+### 2. Following a session's work · `docs/files-following.gif`
 
 What it shows: files opening by themselves while something writes them. This one is a recording, about 30 seconds.
 
@@ -119,7 +117,7 @@ What it shows: the editor in the reader's place, with colours and a change that 
 
 - Tab: `files`
 - Keys, in order:
-  1. `Tab`, `↓`, `⏎`, `↓`, `↓`, `↓`: to `src/pricing.ts` in the tree.
+  1. `Tab`, `↓`, `↓`, `⏎`, `↓`, `↓`, `↓`: to `src/pricing.ts` in the tree.
   2. `⏎`, `e`: into the file, and into the editor.
   3. `↓` 19 times, then `End`: the end of line 20.
   4. Type ` // half at most`.
@@ -169,7 +167,7 @@ Only when the pictures in the README are to be replaced.
 Look at the file at full size, not at the screen. For a recording, look at its first and last frame and at every place where something new came in.
 
 - **The window's title.** It should be `work - rexdeck demo`, `files - rexdeck demo` or `boards - rexdeck demo`.
-- **The session's screen**, on the live stage: the lines at its top, any path, any name it gives you, and the notices over its prompt.
+- **The session's pane**, on the live stage. It is your own Claude Code, so nothing here keeps you out of it: the header with your plan and the folder's path, your status line, any path or name in an answer, and the notices over its prompt.
 - **Rex's sidebar, tabs and session switcher.** Your other sessions and hosts are named there. The sidebar is hidden, and the switcher and the command palette never opened while recording.
 - **The names over the panes.** `atlas`, `shell`, `files`, `builders`, `hub`, `context`. A pane made with `v` or `o` gets a name from Rex: read it.
 - **The menu bar and the Dock.** The clock, a calendar entry, your name, a network. They aren't in a picture of the window alone, but are in one of an area or of the screen.
@@ -178,21 +176,23 @@ Look at the file at full size, not at the screen. For a recording, look at its f
 - **Going up.** `-` in the tree goes to the folders over the project; stop at `~`.
 - **Rex's own keys.** `ctrl+b f` and the others from `rexdeck keys` open a view on your real home, and so does any new pane or tab. `rexdeck agents` shows your real sessions.
 
-To look for your name in all the text on the stage, from another session:
+To look for your name in the text of the views, from another session:
 
 ```sh
-sh -c 'for b in $(rex block ls -s "rexdeck demo" --json | grep -o "block:[0-9a-f-]*" | sort -u); do rex capture -s "rexdeck demo" -b "$b"; done | grep -iF -e "$(id -un)" -e "$HOME" -e "$(hostname -s)" || echo clean'
+sh -c 'for b in $(rex block ls -s "rexdeck demo" --json | node -p "JSON.parse(require(\"fs\").readFileSync(0)).blocks.filter((b) => b.label !== \"atlas\").map((b) => b.block_id).join(\" \")"); do rex capture -s "rexdeck demo" -b "$b"; done | grep -iF -e "$(id -un)" -e "$HOME" -e "$(hostname -s)" || echo clean'
 ```
 
-It reads the panes' text only. A picture, a web page and what Rex draws are for your eyes.
+It leaves out the pane `atlas`, where your own Claude Code runs. That one has your real paths in it and may have your plan and your name: `clean` says nothing about it, look at it yourself.
+
+It reads text only. A picture, a web page and what Rex draws are for your eyes.
 
 ## From a recording to a small GIF
 
 `cmd+shift+5`, `Record Selected Portion`, around the window. Keep the `.mov` in `media/`, which git ignores. Then, with `ffmpeg`:
 
 ```sh
-ffmpeg -i media/demo-files.mov -vf "fps=12,scale=1200:-1:flags=lanczos,palettegen=max_colors=128:stats_mode=diff" media/colors.png
-ffmpeg -i media/demo-files.mov -i media/colors.png -lavfi "fps=12,scale=1200:-1:flags=lanczos[v];[v][1:v]paletteuse=dither=none:diff_mode=rectangle" docs/demo-files.gif
+ffmpeg -i media/files-following.mov -vf "fps=12,scale=1200:-1:flags=lanczos,palettegen=max_colors=128:stats_mode=diff" media/colors.png
+ffmpeg -i media/files-following.mov -i media/colors.png -lavfi "fps=12,scale=1200:-1:flags=lanczos[v];[v][1:v]paletteuse=dither=none:diff_mode=rectangle" docs/files-following.gif
 ```
 
 The first finds the 128 colours that matter, the second makes the GIF with them. In both, before `fps=12`:
@@ -201,4 +201,4 @@ The first finds the 128 colours that matter, the second makes the GIF with them.
 - `crop=3200:2000:0:0,` keeps a part: width, height, and where it starts, in the recording's pixels.
 - `setpts=PTS/1.5,` makes it faster.
 
-The README's first GIF is 1100 pixels wide at 10 frames a second and has 4 MB. If yours is over 5 MB, take `fps=10`, then `scale=1000:-1`. The first one needed `crop` to cut the sidebar off and `drawbox` to cover two names (`media/2026-12-11-demo-cut.ffmpeg.txt`, where it is there to read). On the stage neither should be needed. If one is, take the shot again.
+The README's first GIF is 1100 pixels wide at 10 frames a second and has 4 MB. If yours is over 5 MB, take `fps=10`, then `scale=1000:-1`. The first one needed `crop` to cut the sidebar off and `drawbox` to cover two names (`media/2026-12-11-demo-cut.ffmpeg.txt`, where it is there to read). On the plain stage neither should be needed. If one is, take the shot again.

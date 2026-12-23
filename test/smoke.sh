@@ -908,13 +908,22 @@ drawn=$(node -e 'import("./src/image.ts").then(({ imageInfo }) => { for (const f
 [ "$drawn" = "png 900 500 1 gif 480 270 24 " ]; is demo-pictures $? "$drawn"
 echo more >> "$G/reports/weekly-signups.md"; echo new > "$G/reports/retention.md"; rm "$G/out/digest.md"; git -C "$G" add -A
 sh examples/demo.sh --play --reset >/dev/null && [ "$(work)" = "$four" ] && [ -f "$G/out/digest.md" ]; is demo-reset $? "$(work)"
+# What a session on the live stage reads and uses is committed, and its chart command draws. What it wrote in a take goes with --play --reset.
+[ "$(git -C "$G" ls-files CLAUDE.md site tools | tr '\n' ' ')" = "CLAUDE.md site/index.html tools/chart tools/pictures.mjs " ] && cmp -s examples/demo-landing.html "$G/site/index.html" && grep -q "sh tools/chart reports/" "$G/CLAUDE.md"; is demo-shop-session $? "$(git -C "$G" ls-files | tr '\n' ' ')"
+(cd "$G" && sh tools/chart x.png "T" "A=1" "B=2") >/dev/null 2>&1; drawn=$(node -e 'import("./src/image.ts").then(({ imageInfo }) => { const i = imageInfo(require("node:fs").readFileSync(process.argv[1])); console.log(i.kind, i.width, i.height) })' "$G/x.png" 2>&1); rm -f "$G/x.png"
+[ "$drawn" = "png 900 500" ]; is demo-chart $? "$drawn"
+echo "<!-- a take -->" >> "$G/site/index.html"; echo "# x" > "$G/reports/x.md"
+sh examples/demo.sh --play --reset >/dev/null && [ "$(work)" = "$four" ] && [ ! -e "$G/reports/x.md" ] && cmp -s examples/demo-landing.html "$G/site/index.html"; is demo-reset-take $? "$(work)"
+said=$(sh examples/demo.sh --live 2>&1); [ $? = 2 ] && echo "$said" | grep -q -- "--live goes with --stage"; is demo-live-needs-stage $? "$said"
 said=$(REX_BIN="$OUT/no-rex" sh examples/demo.sh --stage 2>&1); [ $? = 1 ] && [ -d "$G" ] && echo "$said" | grep -q "rex isn't on the PATH"; is demo-stage-needs-rex $? "$said"
 # The stage for those pictures: a session of its own in Rex, in the background. Nothing in its panes, their names or their titles may say whose computer it is.
-stages() { rex --autostart=false ls --json 2>/dev/null | node -p 'JSON.parse(require("node:fs").readFileSync(0, "utf8")).sessions.filter((s) => s.label === "rexdeck demo").map((s) => s.session_id).join("\n")' 2>/dev/null; }
+# Under names of its own, so a stage that is open (somebody may be recording it) stays as it is.
+PS="rexdeck demo plain test $$" PA="/tmp/rexdeck-demo-plain-test-$$"
+plain() { REXDECK_DEMO_STAGE="$PS" REXDECK_DEMO_AT="$PA" sh examples/demo.sh "$@"; }
+stages() { rex --autostart=false ls --json 2>/dev/null | node -p 'JSON.parse(require("node:fs").readFileSync(0, "utf8")).sessions.filter((s) => s.label === process.argv[1]).map((s) => s.session_id).join("\n")' "$PS" 2>/dev/null; }
 if ! command -v rex >/dev/null 2>&1 || ! rex --autostart=false ls >/dev/null 2>&1; then echo "skip  demo-stage (rex not installed, or its server isn't running)"
-elif [ -n "$(stages)" ]; then echo "skip  demo-stage (one is open already: sh examples/demo.sh --stage --stop closes it)"
 else
-  sh examples/demo.sh --stage >/dev/null; one=$(stages); sh examples/demo.sh --stage >/dev/null; two=$(stages); sleep 7
+  plain --stage >/dev/null; one=$(stages); plain --stage >/dev/null; two=$(stages); sleep 7
   [ -n "$one" ] && [ "$(echo "$two" | wc -l | tr -d ' ')" = 1 ] && [ "$one" != "$two" ]; is demo-stage-one $? "$one, then $two"
   mkdir -p "$OUT/stage"; rex session inspect "$two" --json | node -e 'const v = JSON.parse(require("node:fs").readFileSync(0, "utf8")); for (const w of v.windows) for (const b of w.layers[0].blocks) console.log(w.label, b.label, b.block_id)' > "$OUT/panes"
   pane() { awk -v l="$1" '$2 == l { print $3 }' "$OUT/panes"; }
@@ -927,42 +936,41 @@ else
   rex send -s "$two" -b "$(pane files)" F; sleep 1; rex send -s "$two" -b "$(pane shell)" play; rex send-key -s "$two" -b "$(pane shell)" enter; sleep 8; cp "$OUT/stage/files" "$OUT/stage/before"; look files; look shell
   grep -q "following ~/code/shop › reports/retention.md" "$OUT/stage/files" && grep -q "Who comes back" "$OUT/stage/files" && grep -q "writing the retention report" "$OUT/stage/shell"; is demo-play $? "$(cat "$OUT/stage/files")"
   leaks=$(cd "$OUT/stage" && { grep -lwiF -e "$(id -un)" -e "$(hostname -s)" -- *; grep -lF -- "$HOME" *; }); [ -z "$leaks" ]; is demo-stage-no-names $? "in the pane: $leaks"
-  ids=$(cat "$D/pids"); sh examples/demo.sh --stage --stop >/dev/null; sleep 1; left=""; for p in $ids; do kill -0 "$p" 2>/dev/null && left="$left $p"; done
-  [ -n "$ids" ] && [ -z "$(stages)" ] && [ -z "$left" ] && [ ! -L /tmp/rexdeck-demo ]; is demo-stage-stop $? "still there: $(stages)$left"
+  ids=$(cat "$D/pids"); plain --stage --stop >/dev/null; sleep 1; left=""; for p in $ids; do kill -0 "$p" 2>/dev/null && left="$left $p"; done
+  [ -n "$ids" ] && [ -z "$(stages)" ] && [ -z "$left" ] && [ ! -L "$PA" ]; is demo-stage-stop $? "still there: $(stages)$left"
 fi
-# The live stage: a tab with a Claude Code session in it. Here `claude` is a script that says it is signed in and draws where it is,
-# so this needs no account and costs nothing. Under names of its own, so a stage that is open stays as it is.
-live() { PATH="$OUT/bin:$PATH" REXDECK_DEMO_STAGE="rexdeck demo test $$" REXDECK_DEMO_AT="/tmp/rexdeck-demo-test-$$" sh examples/demo.sh "$@"; }
-liveid() { rex --autostart=false ls --json 2>/dev/null | node -p 'JSON.parse(require("node:fs").readFileSync(0, "utf8")).sessions.filter((s) => s.label === process.argv[1]).map((s) => s.session_id).join("\n")' "rexdeck demo test $$" 2>/dev/null; }
+# The live stage: one more tab, with the person's own Claude Code and the files view. Here `claude` is a script that says how it was
+# started and waits, so this needs no account and costs nothing. Under names of its own, so a stage that is open stays as it is.
+LS="rexdeck demo test $$" LA="/tmp/rexdeck-demo-test-$$"
+live() { REXDECK_DEMO_STAGE="$LS" REXDECK_DEMO_AT="$LA" sh examples/demo.sh "$@"; }
+liveid() { rex --autostart=false ls --json 2>/dev/null | node -p 'JSON.parse(require("node:fs").readFileSync(0, "utf8")).sessions.filter((s) => s.label === process.argv[1]).map((s) => s.session_id).join("\n")' "$LS" 2>/dev/null; }
+livepanes() { rex session inspect "$(liveid)" --json | node -e 'const v = JSON.parse(require("node:fs").readFileSync(0, "utf8")); for (const w of v.windows) for (const b of w.layers[0].blocks) console.log(w.label, b.label, b.block_id)' > "$OUT/livepanes"; }
 if ! command -v rex >/dev/null 2>&1 || ! rex --autostart=false ls >/dev/null 2>&1; then echo "skip  demo-live (rex not installed, or its server isn't running)"
 else
-  # Not signed in: it says the one step, and leaves nothing behind.
-  mkdir -p "$OUT/bin" "$OUT/live"; printf '#!/bin/sh\nexit 1\n' > "$OUT/bin/claude"; chmod +x "$OUT/bin/claude"
-  said=$(live --stage --live 2>&1); [ $? = 1 ] && echo "$said" | grep -q -- "--stage --login" && [ -z "$(liveid)" ] && [ ! -e "/tmp/rexdeck-demo-test-$$" ]; is demo-live-needs-login $? "$said"
-  cat > "$OUT/bin/claude" <<'EOF'
-#!/bin/sh
-[ "$1" = auth ] && exit 0
-mkdir -p "$CLAUDE_CONFIG_DIR/sessions"
-printf '{"pid":%s,"sessionId":"00000000-0000-4000-8000-000000000016","name":"%s","cwd":"%s","status":"idle","statusUpdatedAt":%s000}' $$ "$2" "$(pwd -P)" "$(date +%s)" > "$CLAUDE_CONFIG_DIR/sessions/$$.json"
-echo "claude $* in $(pwd -P), config $CLAUDE_CONFIG_DIR, IS_DEMO=$IS_DEMO"
-exec sleep 600
-EOF
-  mkdir -p "$D/claude"; [ -e "$D/claude/.credentials.json" ]; had=$?
-  live --stage --live >/dev/null; lv=$(liveid); sleep 7
-  rex session inspect "$lv" --json | node -e 'const v = JSON.parse(require("node:fs").readFileSync(0, "utf8")); for (const w of v.windows) for (const b of w.layers[0].blocks) console.log(w.label, b.label, b.block_id)' > "$OUT/livepanes"
-  livelook() { : > "$OUT/live/names"; while read -r w l b; do rex capture -s "$lv" -b "$b" --trim > "$OUT/live/$w-$l"; rex block call -s "$lv" -b "$b" title >> "$OUT/live/names"; done < "$OUT/livepanes"; rex window ls -s "$lv" >> "$OUT/live/names"; }
-  livelook; LH=$(cd -P "$D/home" && pwd)
-  [ "$(cut -d' ' -f1,2 "$OUT/livepanes" | tr '\n' ',')" = "work atlas,work builders,work files,files shell,files files,boards builders,boards hub,boards context," ] &&
-    grep -q "CHIEF  ● atlas · idle" "$OUT/live/work-builders" && grep -q "following ~/code/shop › reports/weekly-signups.md" "$OUT/live/work-files" && tr -d '\n' < "$OUT/live/work-atlas" | grep -q "claude -n atlas in $LH/code/shop, config $LH/.claude, IS_DEMO=1"; is demo-live-tabs $? "$(cat "$OUT/livepanes" "$OUT/live/work-builders" "$OUT/live/work-atlas")"
-  # What the session writes opens in the view beside it; its chart command draws; --play --reset takes it away again.
-  before=$(GIT_CONFIG_GLOBAL=/dev/null git -C "$LH/code/shop" status --short)
-  (cd "$LH/code/shop" && PATH="$LH/.local/bin:$PATH" chart reports/carts.png "Carts saved, of 1,000" "One try=910" "One retry=982" && printf '# Fewer lost carts\n\n![Carts](carts.png)\n' > reports/carts.md); sleep 4; livelook
-  [ "$(node -e 'import("./src/image.ts").then(({ imageInfo }) => { const i = imageInfo(require("node:fs").readFileSync(process.argv[1])); console.log(i.kind, i.width) })' "$LH/code/shop/reports/carts.png")" = "png 900" ] && grep -q "following ~/code/shop › reports/carts.md" "$OUT/live/work-files" && grep -q "Fewer lost carts" "$OUT/live/work-files"; is demo-live-follows $? "$(cat "$OUT/live/work-files")"
-  leaks=$(cd "$OUT/live" && { grep -lwiF -e "$(id -un)" -e "$(hostname -s)" -- *; grep -lF -- "$HOME" *; }); [ -z "$leaks" ]; is demo-live-no-names $? "in the pane: $leaks"
-  live --play --reset >/dev/null && [ "$(GIT_CONFIG_GLOBAL=/dev/null git -C "$LH/code/shop" status --short)" = "$before" ] && [ ! -e "$LH/code/shop/reports/carts.md" ]; is demo-live-reset $? "$(git -C "$LH/code/shop" status --short)"
-  live --stage --stop >/dev/null; [ -z "$(liveid)" ] && [ ! -e "/tmp/rexdeck-demo-test-$$" ]; is demo-live-stop $? "$(liveid)"
-  # The demo's own sign-in, if the person made one, is theirs: this leaves it.
-  [ $had = 1 ] || [ -e "$D/claude/.credentials.json" ]; is demo-live-keeps-login $?
+  mkdir -p "$OUT/bin" "$OUT/noclaude" "$OUT/livestage"
+  # Without claude: a message and the plain stage.
+  for p in node git rex; do ln -s "$(command -v $p)" "$OUT/noclaude/$p"; done
+  said=$(PATH="$OUT/noclaude:/usr/bin:/bin:/usr/sbin:/sbin"; live --stage --live 2>&1); code=$?; livepanes
+  [ $code = 0 ] && echo "$said" | grep -q "claude isn't on the PATH" && [ "$(cut -d' ' -f1,2 "$OUT/livepanes" | tr '\n' ',')" = "files shell,files files,boards builders,boards hub,boards context," ]; is demo-live-no-claude $? "$said"
+  printf '#!/bin/sh\necho "claude $* in $PWD, home $HOME, config $REXDECK_CONFIG."\nexec sleep 600\n' > "$OUT/bin/claude"; chmod +x "$OUT/bin/claude"
+  (export REXDECK_DEMO_MODEL=some-model PATH="$OUT/bin:$PATH"; live --stage --live >/dev/null); sleep 3; livepanes
+  said=$(rex capture -s "$(liveid)" -b "$(awk '$2 == "atlas" { print $3 }' "$OUT/livepanes")" --trim | tr -d '\n'); echo "$said" | grep -q "claude -n atlas --permission-mode acceptEdits --model some-model in "; is demo-live-model $? "$said"
+  (unset REXDECK_DEMO_MODEL; export PATH="$OUT/bin:$PATH"; live --stage --live >/dev/null); lv=$(liveid); sleep 7; livepanes
+  # Its own pane apart: what it draws is the person's own Claude Code, with their paths and account, and no check here can speak for it.
+  livelook() { : > "$OUT/livestage/names"; while read -r w l b; do [ "$l" = atlas ] && continue; rex capture -s "$lv" -b "$b" --trim > "$OUT/livestage/$w-$l"; rex block call -s "$lv" -b "$b" title >> "$OUT/livestage/names"; done < "$OUT/livepanes"; rex window ls -s "$lv" >> "$OUT/livestage/names"; }
+  livelook; said=$(rex capture -s "$lv" -b "$(awk '$2 == "atlas" { print $3 }' "$OUT/livepanes")" --trim | tr -d '\n')
+  [ "$(cut -d' ' -f1,2 "$OUT/livepanes" | tr '\n' ',')" = "work atlas,work files,files shell,files files,boards builders,boards hub,boards context," ] &&
+    grep -q "following ~/code/shop › reports/weekly-signups.md" "$OUT/livestage/work-files" && echo "$said" | grep -qF "claude -n atlas --permission-mode acceptEdits in $LA/code/shop, home $HOME, config $REXDECK_CONFIG."; is demo-live-tabs $? "$(cat "$OUT/livepanes"; echo "$said")"
+  # The view beside it has the stage's config and rex, and follows that pane.
+  view=$(pgrep -f "src/cli.ts files $LA/code/shop --follow" | head -1); said=$(ps -E -ww -o command= -p "${view:-0}")
+  for w in "HOME=$LA" "REXDECK_CONFIG=$D/stage/config.json" "REX_BIN=$D/stage/bin/rex" "REXDECK_FROM=$(awk '$2 == "atlas" { print $3 }' "$OUT/livepanes")"; do echo "$said " | grep -qF " $w " || { said="no $w"; break; }; done
+  [ -n "$view" ] && [ "${said#no }" = "$said" ]; is demo-live-config $? "$(echo "$said" | cut -c1-200)"
+  # What the session writes opens in the view beside it; --play --reset takes it away again.
+  (cd "$LA/code/shop" && sh tools/chart reports/carts.png "Carts saved, of 1,000" "One try=910" "One retry=982" && printf '# Fewer lost carts\n\n![Carts](carts.png)\n' > reports/carts.md); sleep 4; livelook
+  grep -q "following ~/code/shop › reports/carts.md" "$OUT/livestage/work-files" && grep -q "Fewer lost carts" "$OUT/livestage/work-files"; is demo-live-follows $? "$(cat "$OUT/livestage/work-files")"
+  leaks=$(cd "$OUT/livestage" && { grep -lwiF -e "$(id -un)" -e "$(hostname -s)" -- *; grep -lF -- "$HOME" *; }); [ -z "$leaks" ]; is demo-live-views-no-names $? "in the pane: $leaks"
+  live --play --reset >/dev/null && [ "$(work)" = "$four" ] && [ ! -e "$G/reports/carts.md" ]; is demo-live-reset $? "$(work)"
+  live --stage --stop >/dev/null; [ -z "$(liveid)" ] && [ ! -e "$LA" ] && [ ! -L "$LA" ]; is demo-live-stop $? "$(liveid)"
 fi
 sh examples/demo.sh --stop >/dev/null
 rm -rf "$OUT"

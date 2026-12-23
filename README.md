@@ -210,15 +210,7 @@ sh examples/demo.sh --play --reset  # takes them away again
 sh examples/demo.sh --stage --stop  # closes the session too
 ```
 
-The plain stage has stand-ins for Claude Code and costs nothing. `--live` adds a tab, `work`, with a real Claude Code session in the made-up project, the builders board and the files view beside it:
-
-```sh
-sh examples/demo.sh --stage --login   # once: Claude Code's own sign-in, for the demo alone, in a pane
-sh examples/demo.sh --stage --live    # then type a request to the session, "write a short report with a chart" for one
-sh examples/demo.sh --logout          # signs the demo out again (close the stage first)
-```
-
-Each request you type there is a few small requests to the smallest model on your own Claude account. The session has a config folder of its own, with none of your settings or plugins. Its settings let it edit only the made-up project and run commands only in Claude Code's sandbox, without network.
+`sh examples/demo.sh --stage --live` adds a tab, `work`, with your own Claude Code in the made-up project and the files view following it. It runs on your account, and what you ask for costs what it costs there; the plain stage has stand-ins and costs nothing.
 
 [docs/recording.md](docs/recording.md) says how to take pictures of it.
 
