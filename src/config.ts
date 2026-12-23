@@ -50,6 +50,8 @@ export type Config = {
     /** Headings for the other return sections; a partial object keeps the defaults for the rest. */
     headings: ReturnHeadings
   }
+  /** The files view: folders it opens without a PATH, and names its tree leaves out. */
+  files: { roots: string[]; ignore: string[] }
   hubs: Record<string, HubConfig>
   defaultHub?: string
 }
@@ -58,6 +60,7 @@ export const DEFAULT_HEADINGS: ReturnHeadings = { questions: "question|needs? yo
 
 const DEFAULTS: Config = {
   builders: { returns: [], repos: [], scanRoot: "~/Projects", days: 14, silentHours: 3, every: 30, questionPattern: DEFAULT_HEADINGS.questions, headings: DEFAULT_HEADINGS },
+  files: { roots: [], ignore: [] },
   hubs: {},
 }
 
@@ -72,6 +75,7 @@ export function loadConfig(): Config {
   const cfg: Config = {
     ...DEFAULTS, ...user, hubs: user.hubs ?? {},
     builders: { ...DEFAULTS.builders, ...ub, headings: { ...DEFAULT_HEADINGS, ...(ub.headings ?? {}) } },
+    files: { ...DEFAULTS.files, ...(user.files ?? {}) },
   }
   // questionPattern is the short way to set headings.questions; it wins when both are set.
   if (typeof ub.questionPattern === "string") cfg.builders.headings.questions = ub.questionPattern
@@ -79,6 +83,7 @@ export function loadConfig(): Config {
   cfg.builders.returns = cfg.builders.returns.map(expand)
   cfg.builders.repos = cfg.builders.repos.map(expand)
   cfg.builders.scanRoot = expand(cfg.builders.scanRoot)
+  cfg.files.roots = cfg.files.roots.map(expand)
   return cfg
 }
 

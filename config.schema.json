@@ -84,6 +84,27 @@
         }
       }
     },
+    "files": {
+      "type": "object",
+      "description": "Settings for the files view (rexdeck files).",
+      "additionalProperties": false,
+      "properties": {
+        "roots": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Folders shown when no PATH is given; empty means the working directory of the pane the key was pressed in."
+        },
+        "ignore": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "File and folder names to leave out of the tree, besides dotfiles and node_modules."
+        }
+      }
+    },
     "keys": {
       "type": "object",
       "description": "Extra or changed ctrl+b key bindings for `rexdeck keys`: key name → where a view opens.",
@@ -97,7 +118,8 @@
               "agents",
               "builders",
               "context",
-              "hub"
+              "hub",
+              "files"
             ],
             "description": "The view the key opens."
           },

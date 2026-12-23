@@ -2,6 +2,7 @@
 // re-run replaces them and `rexdeck keys --remove` takes them out. A backup is written first.
 //   ctrl+b a  agents board (split right)     ctrl+b c  context of the pane you're in
 //   ctrl+b b  builders board (new tab)        ctrl+b m  cockpit for your default hub
+//   ctrl+b f  files of the pane's folder
 // Where each view opens comes from config.json → "keys" (see DEFAULT_KEYS): open = right | left | below |
 // above | tab, size = % of the pane it splits. Add entries to bind more keys, e.g. the builders board below.
 // "args" are passed to the view; "{block}" in them is the pane the key was pressed in. A chief's own board:
@@ -12,17 +13,18 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from
 import { dirname, join } from "node:path"
 import { CLI, CONFIG_PATH, HOME } from "./config.ts"
 
-type KeySpec = { view: "agents" | "builders" | "context" | "hub"; open: "right" | "left" | "below" | "above" | "tab"; size?: number; args?: string[] }
+type KeySpec = { view: "agents" | "builders" | "context" | "hub" | "files"; open: "right" | "left" | "below" | "above" | "tab"; size?: number; args?: string[] }
 const DEFAULT_KEYS: Record<string, KeySpec> = {
   a: { view: "agents", open: "right", size: 35 },
   b: { view: "builders", open: "right", size: 50 },
   c: { view: "context", open: "right", size: 55 },
   m: { view: "hub", open: "right", size: 45 },
+  f: { view: "files", open: "right", size: 55 },
 }
 function keySpecs(): Record<string, KeySpec> {
   try { return { ...DEFAULT_KEYS, ...(JSON.parse(readFileSync(CONFIG_PATH, "utf8")).keys ?? {}) } } catch { return DEFAULT_KEYS }
 }
-const TITLES = { agents: "agents board", builders: "builders board", context: "context of this pane", hub: "hub cockpit" }
+const TITLES = { agents: "agents board", builders: "builders board", context: "context of this pane", hub: "hub cockpit", files: "files" }
 
 const INIT = process.env.REX_CONFIG ?? join(process.env.XDG_CONFIG_HOME ?? join(HOME, ".config"), "rex/init.lua")
 const START = "-- >>> rexdeck (managed by `rexdeck keys`; edit there, not here)"

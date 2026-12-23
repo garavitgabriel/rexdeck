@@ -4,6 +4,7 @@
 //   rexdeck builders        chief's triage board for parallel builder worktrees
 //   rexdeck context [pid]   live context/token view of one Claude session
 //   rexdeck hub [name]      cockpit for your all-day hub session: needs you, in progress, done today
+//   rexdeck files [PATH]    a folder tree beside a rendered markdown and code reader
 //   rexdeck keys            install ctrl+b key bindings into Rex
 //   rexdeck doctor          check node, rex, gh, config
 //   rexdeck init            starter config, returns folder and templates (--returns DIR, --dry-run)
@@ -12,10 +13,10 @@
 const [cmd = "agents", ...rest] = process.argv.slice(2)
 const apps: Record<string, string> = {
   agents: "./apps/agents.ts", builders: "./apps/builders.ts", context: "./apps/context.ts",
-  hub: "./apps/hub.ts", cockpit: "./apps/hub.ts", "close-run": "./close-run.ts", keys: "./keys.ts", doctor: "./doctor.ts", init: "./init.ts",
+  hub: "./apps/hub.ts", files: "./apps/files.ts", cockpit: "./apps/hub.ts", "close-run": "./close-run.ts", keys: "./keys.ts", doctor: "./doctor.ts", init: "./init.ts",
 }
 if (cmd === "-h" || cmd === "--help" || cmd === "help") {
-  console.log("rexdeck [agents|builders|context|hub|keys|doctor|init] [options]")
+  console.log("rexdeck [agents|builders|context|hub|files|keys|doctor|init] [options]")
   process.exit(0)
 }
 if (cmd === "open") { process.argv = [process.argv[0]!, process.argv[1]!, "__open", ...rest]; await import("./place.ts"); process.exit(0) }

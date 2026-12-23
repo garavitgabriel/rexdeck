@@ -12,6 +12,7 @@ export type Place = { open: Where; size: number }
 export const CYCLE: Where[] = ["right", "below", "left", "above", "tab"]
 const DEFAULTS: Record<string, Place> = {
   agents: { open: "right", size: 35 }, builders: { open: "right", size: 50 }, context: { open: "right", size: 55 }, hub: { open: "right", size: 45 },
+  files: { open: "right", size: 55 },
 }
 const FILE = join(STATE_DIR, "places.json")
 // The ctrl+b keys run us from the Rex server, whose PATH may not include rex: find it once.
@@ -72,6 +73,14 @@ export function moveSelf(view: string, args: string[], exit: () => void): string
   savePlace(view, next)
   setTimeout(exit, 150)
   return `moved ${next.open}`
+}
+
+/** The working directory of the program running in a pane, as Rex reports it; "" when it can't say. */
+export function paneCwd(block: string): string {
+  try {
+    const p = JSON.parse(execFileSync(REX, ["block", "call", "-b", block, "process"], { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] }))
+    return p.foreground?.cwd ?? p.child?.cwd ?? ""
+  } catch { return "" }
 }
 
 function blockExists(id: string) {

@@ -17,6 +17,15 @@
       "shipped": "shipped"
     }
   },
+  "files": {
+    "roots": [
+      "~/notes"
+    ],
+    "ignore": [
+      "dist",
+      "build"
+    ]
+  },
   "hubs": {
     "myhub": {
       "label": "My hub",

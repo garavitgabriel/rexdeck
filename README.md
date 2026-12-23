@@ -45,7 +45,7 @@ The templates (also in [`templates/`](templates/)) are the formats the builders 
 - [`return.md`](templates/return.md): what a builder writes into the returns folder when it finishes.
 - [`CLAUDE-snippet.md`](templates/CLAUDE-snippet.md): paste it into a repo's `CLAUDE.md` so builder sessions write that return file.
 
-## The four views
+## The five views
 
 | Key | Command | What it shows |
 |---|---|---|
@@ -53,6 +53,7 @@ The templates (also in [`templates/`](templates/)) are the formats the builders 
 | `ctrl+b b` | `rexdeck builders` | A chief's triage board for parallel builders in git worktrees. **Needs you**: the builder can't go on without you: it waits on a prompt, its checks fail, or its return says the goal was not met (a `## What is left` section). **Goal done**: the builder finished; open questions in its return show as a count and in YOUR MOVE ("answer 1 question, then merge"), and its decisions and deviations are notes to skim. **Ready**: only your merge is left; "no review on record" is a note, since GitHub can't show a chief's own review (a `*review*.md` with a `## Verdict` heading in the returns folder records one). **Working**: a live session is in the worktree. **Silent**: no session and no return for hours. **Clean up**: the worktree can go. With packets, it adds **Not launched** and **Merged**, and `l` launches a packet in a new tab. `y` shows the command that starts a packet's builder, launched or not, and copies it: the line its chief printed in chat (found again in the chief's transcript, so it survives the chat scrolling on), else the packet's `launch:` line. When the worktree already exists it also gives the part to run inside it. In that view ⏎ copies the selected command (↑↓ picks), and the board lets go of the mouse so a plain drag selects the text; long commands are drawn over several lines that paste back as one command. The detail panel says whose move it is, what the packet is about, the builder session and what its return holds. `p` shows a packet overview (`r` for the raw file), `a` the clean-up view of every worktree on the machine, and `?` every key. The footer shows only the keys that fit the selected card. Opens in a new tab. |
 | `ctrl+b c` | `rexdeck context [pid\|session-id]` | The context and token use of the Claude session in the pane you are in: a verdict on how many more messages fit, what is eating the context (tool results by tool, biggest results, events) and tips you can send to the session. |
 | `ctrl+b m` | `rexdeck hub [name]` (or `cockpit`) | A cockpit for an all-day hub session, showing only what the hub owns. **NEEDS YOU**: the hub asking you something, finished agents it never reported, waiting tasks, and your own open tasks that are overdue, due within 2 days or open 7+ days (the rest fold into "+N more of yours"). **IN PROGRESS**: running agents and active tasks by owner. **DONE TODAY**: finished agents with the first line of their result, tasks done today. Enter opens a task's overview (what, done when, dated history) or an agent's result. Item keys type a message into the hub's pane, pressed twice: `g` hand it to the hub, `d` done, `w` status, `k` snooze, `o` recap (what was done, decisions it needs from you, next steps), `t` report an agent (wording from `itemCommands`); A task the ledger says was closed ("closed <id> + <id>") moves to DONE TODAY before the task list is regenerated. `g`, `w`, `d`, `k` and `o` also work on a ledger line (`lg`, `lw`, `ld`, `lk`, `lo` in `itemCommands`). `g` types without pressing Enter and jumps you to the hub's prompt so you can add to it (keys listed in `draftKeys`, default `["g"]`). `s` hands the task or ledger line to another session instead: pick one of the live Claude sessions, the text is typed into its prompt (not sent) and you land there; `m` opens the hub menu of your config `commands`. The footer shows the selected item's keys; `?` lists them all. Other sessions live on `rexdeck agents`. |
+| `ctrl+b f` | `rexdeck files [PATH]` | A folder's files on the left and the selected file on the right, for reading what agents write without leaving the terminal. Markdown is rendered (headings, lists, tables, code, frontmatter as a short dim block), code gets line numbers, other text is shown as it is; `r` switches to the raw text. The open file is redrawn when it changes on disk, at the same scroll position. `PATH` is a folder or a file; without it the view opens the folders in `files.roots`, or the folder of the pane you pressed the key in. Enter opens a file, Tab switches between the tree and the reader, `/` filters the opened folders by file name and `y` copies the file's path. Under 90 columns it shows one side at a time. |
 
 ![The context view of one session](docs/context.png)
 
@@ -144,6 +145,17 @@ A hub is a long-running chief session. Each key under `hubs` is one hub; `defaul
 | `relayAt` | `[warn, urgent]` context percentages for the hub's gauge. |
 | `commands` | Keys typed into the hub's pane when it is idle, for example `{ "s": { "label": "status", "send": "/hub status" } }`. |
 | `itemCommands` | Text the cockpit types into the hub for the selected item (press the key twice): `d` done, `w` status, `k` snooze, `o` recap (what was done, decisions it needs from you, next steps), `t` report an agent result. `{id}` and `{text}` are filled in. `lg` and `lw` are `g` and `w` on a ledger line (no task id; `{text}` is the line). Defaults: `"{id} is done, close it"`, `"what's the status of {id}?"`, `"snooze {id} until tomorrow"`, `"report the result of agent {text} ({id})"`. |
+
+### `files`
+
+| Key | Default | Meaning |
+|---|---|---|
+| `roots` | `[]` | Folders `rexdeck files` shows when it gets no `PATH`. Empty means the working directory of the pane the key was pressed in. |
+| `ignore` | `[]` | File and folder names to leave out of the tree. Dotfiles and `node_modules` are always left out. |
+
+```json
+"files": { "roots": ["~/notes"], "ignore": ["dist", "build"] }
+```
 
 ## Try it on demo data
 
