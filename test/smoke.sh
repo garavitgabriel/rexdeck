@@ -31,6 +31,7 @@ for t in highlight md-outline; do
 done
 node test/editor.ts || fail=1 # its text editor: a line of its own for each case
 node test/docs.ts || fail=1 # the docs name every key and setting of it, and link to files that are there
+node test/search.ts || fail=1 # finding text in a page and across a project: a line of its own for each case
 # The files view on the fixtures: every "+text" must be on its screen and no "-text" may be. $during runs beside it.
 files() { # name, path, +text or -text…
   name=$1 path=$2; shift 2

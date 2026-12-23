@@ -10,6 +10,12 @@ export const IMAGES = [".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp",
 /** Directory entries read in one call, over all roots, so a huge folder can't hang the view. */
 const MAX_ENTRIES = 20_000
 
+/** The names that are left out of a folder: dotfiles and dot folders (.git is one), node_modules, and those in `ignore`. */
+export function leavesOut(ignore: string[] = []): (name: string) => boolean {
+  const names = new Set(["node_modules", ...ignore])
+  return (name) => name.startsWith(".") || names.has(name)
+}
+
 /** Files under `roots`, newest first. Dotfiles, node_modules and the names in `ignore` are skipped, and linked
  *  folders are not followed. `maxDepth` is how many folders below a root are entered (0: only the root's own
  *  files). Folders are read level by level, so when the entry limit is reached it is the deepest that are left out.
@@ -17,7 +23,7 @@ const MAX_ENTRIES = 20_000
 export function recentFiles(roots: string[], opts: { limit?: number; extensions?: string[]; ignore?: string[]; maxDepth?: number } = {}): RecentFile[] {
   const { limit = 50, extensions = [".md", ".markdown", ".html", ...IMAGES], ignore = [], maxDepth = 6 } = opts
   const wanted = new Set(extensions.map((e) => (e.startsWith(".") ? e : "." + e).toLowerCase()))
-  const skipped = new Set(["node_modules", ...ignore]) // .git is a dot folder
+  const skipped = leavesOut(ignore)
   // `real` tells one folder reached from two roots (one inside the other, or a link) apart from two folders.
   const queue: { dir: string; real: string; depth: number }[] = []
   for (const r of roots) {
@@ -36,7 +42,7 @@ export function recentFiles(roots: string[], opts: { limit?: number; extensions?
     try {
       for (let e = d.readSync(); e; e = d.readSync()) {
         if (++entries > MAX_ENTRIES) break
-        if (e.name.startsWith(".") || skipped.has(e.name)) continue
+        if (skipped(e.name)) continue
         const path = join(dir, e.name)
         if (e.isDirectory()) { if (depth < maxDepth) queue.push({ dir: path, real: join(real, e.name), depth: depth + 1 }); continue }
         if (!wanted.has(extname(e.name).toLowerCase())) continue
