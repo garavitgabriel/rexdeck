@@ -101,7 +101,11 @@
           "items": {
             "type": "string"
           },
-          "description": "File and folder names to leave out of the tree, besides dotfiles and node_modules."
+          "description": "File and folder names to leave out of the tree and the newest-files list, besides dotfiles and node_modules."
+        },
+        "editor": {
+          "type": "string",
+          "description": "Command the e key runs in a new pane to edit the open file, for example \"nvim {file}\". {file} is the file's path; without it the path is added at the end. Not run through a shell. Empty or missing: $VISUAL, then $EDITOR."
         }
       }
     },

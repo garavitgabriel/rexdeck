@@ -20,6 +20,10 @@ view context "CONTEXT" context c3e5a7b9-0000-4000-8000-000000000003
 if HOME="$D/home" REXDECK_CONFIG="$D/config.json" node -e 'import("./src/launch-line.ts").then(({ printedLaunchLine: f }) => { const fs = require("node:fs"), dir = process.env.HOME + "/notes/returns"; const p = fs.readdirSync(dir).find((x) => x.endsWith("shop-docs-search-builder.md")); const r = p && f(dir + "/" + p); process.exit(r && r.name === "atlas" && /^cd .* && claude "\/goal /.test(r.line) ? 0 : 1) })' 2>/dev/null; then echo "ok    launch-line"; else echo "FAIL  launch-line"; fail=1; fi
 # The y view draws long commands over several lines; selected and pasted, they must run as the same command.
 if node test/shell-wrap.ts >/dev/null 2>&1; then echo "ok    shell-wrap"; else echo "FAIL  shell-wrap"; fail=1; fi
+# What the files view is built on: HTML as markdown, and the newest files under some folders.
+for t in html-md recent; do
+  if node "test/$t.ts" >/dev/null 2>&1; then echo "ok    $t"; else echo "FAIL  $t (node test/$t.ts says why)"; fail=1; fi
+done
 # The files view on the fixtures: every "+text" must be on its screen and no "-text" may be. $during runs beside it.
 files() { # name, path, +text or -text…
   name=$1 path=$2; shift 2
@@ -37,6 +41,13 @@ files() { # name, path, +text or -text…
 files files-markdown test/fixtures/docs/plan.md "+Quarterly plan" "+Checkout rework" "-## " "-**" "-|---"
 files files-tree test/fixtures/docs "+plan.md" "+notes" "+sample.ts" "-.hidden.md"
 files files-code test/fixtures/docs/sample.ts "+return items.reduce((sum, item) => sum + item.cost, 0)"
+files files-html test/fixtures/html/report.html "+Checkout latency: week 32" "+Price & discount" "-<table" "-<script" "-<p>"
+# The newest files: markdown and HTML only, so sample.ts would mean the tree is showing. The age depends on the checkout.
+files files-recent "--recent test/fixtures/docs" "+plan.md" "-sample.ts"
+if grep -Eq 'plan\.md.* [0-9]+[smhd]' "$OUT/files-recent.txt"; then echo "ok    files-recent-age"; else echo "FAIL  files-recent-age"; fail=1; fi
+# Just under 2 MB in one paragraph of markers that never close: as markdown it would take minutes to lay out.
+{ printf 'First words of it. '; yes 'word *a [b ' | head -n 180000 | tr -d '\n'; } > "$OUT/long.md"
+files files-long "$OUT/long.md" "+First words of it. word *a [b"
 # A save that replaces the file (temp file, then rename) is redrawn. The resize after it makes the view draw every
 # cell again: a redraw only sends the cells that changed, so the new heading would not be in the capture whole.
 cp test/fixtures/docs/plan.md "$OUT/plan.md"

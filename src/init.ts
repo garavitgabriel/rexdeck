@@ -57,7 +57,7 @@ if (hadConfig) process.exit(0)
 const t = tilde(TEMPLATES_TO)
 console.log(`
 Next:
-  1. rexdeck keys     adds ctrl+b a/b/c/m to Rex (a backup of its init.lua is written first)
+  1. rexdeck keys     adds ctrl+b a/b/c/f/m to Rex (a backup of its init.lua is written first)
   2. rexdeck doctor   checks node, rex, gh and the config above
   3. Packets: copy ${t}/packet.md into a repo as packets/r1/01-<task>.md, fill it in, and add that
      repo's packets folder to "builders.packets" in ${tilde(CONFIG_PATH)}. Paste ${t}/CLAUDE-snippet.md

@@ -24,7 +24,8 @@
     "ignore": [
       "dist",
       "build"
-    ]
+    ],
+    "editor": "nvim {file}"
   },
   "hubs": {
     "myhub": {

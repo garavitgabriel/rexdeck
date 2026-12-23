@@ -1,22 +1,26 @@
-// rexdeck files — a folder tree beside a reader for markdown and code. Built on vercel-labs/tui.
+// rexdeck files — a folder tree beside a reader for markdown, HTML and code. Built on vercel-labs/tui.
 //
-//   rexdeck files [PATH]
+//   rexdeck files [--recent] [PATH]
 //
 // PATH is a folder (its tree) or a file (that file open, with the tree of its folder). Without PATH:
 // the folders in config.json → files.roots, else the working directory of the pane the ctrl+b key was
 // pressed in (REXDECK_FROM), else this process's own. Read-only: it never writes to the files it shows.
 //
-// Left: the tree. A folder is read when it is expanded, and again when its contents change.
-// Right: the open file. Markdown is rendered; code gets line numbers; other text is shown as it is.
+// Left: the tree. A folder is read when it is expanded, and again when its contents change. t (or --recent)
+// shows the newest markdown and HTML files under the same folders instead, read again every 10 seconds.
+// Right: the open file. Markdown is rendered; HTML is shown as text; code gets line numbers; other text is
+// shown as it is. o opens the file in its own app (HTML in the browser), e in your editor in a new pane.
 // The open file is checked once a second by path (time, size, inode), so a save that replaces the file
 // is seen too. `--open FILE` is what v passes to the copy it starts, so the same file is open there.
 
-import { execFileSync } from "node:child_process"
+import { execFile, execFileSync } from "node:child_process"
 import { readFileSync, readdirSync, statSync } from "node:fs"
 import { basename, dirname, extname, join, relative, sep } from "node:path"
 import { createMarkdown, defaultTheme, drawLines, matchesShortcut, paint, runApp, scrollIntoView, split, text, truncate, widthOf, wrap, type Frame, type Key, type Line, type Rect, type StyleInput, type Theme } from "tui"
 import { HOME, argv, expand, loadConfig, opt } from "../config.ts"
+import { htmlToMarkdown } from "../html-md.ts"
 import { moveSelf, paneCwd } from "../place.ts"
+import { recentFiles, type RecentFile } from "../recent.ts"
 
 // tui reads a plain number as a 256-palette index; truecolor must be "#rrggbb".
 const hex = (n: number) => `#${n.toString(16).padStart(6, "0")}` as `#${string}`
@@ -26,8 +30,11 @@ const CFG = loadConfig().files
 const MAX = 2 * 1024 * 1024
 const NARROW = 90 // columns under which one pane shows at a time
 const FRONT = 6 // frontmatter lines shown above a page
+const LONG = 20_000 // characters in a paragraph; tui's layout time grows with the square of it
+const RECENT_EVERY = 10_000
 const HIDE = new Set(["node_modules", ".git", ...CFG.ignore])
 const MARKDOWN = new Set([".md", ".markdown"])
+const HTML = new Set([".html", ".htm"])
 const CODE = new Set((".ts .tsx .mts .cts .js .jsx .mjs .cjs .json .jsonc .jsonl .py .sh .bash .zsh .fish .lua .yml .yaml .toml .css .scss .less .sql .go .rs "
   + ".rb .java .kt .swift .c .h .cc .cpp .hpp .cs .php .pl .r .ex .exs .vue .svelte .graphql .proto .tf .ini").split(" "))
 const CODE_NAMES = new Set(["Dockerfile", "Makefile", "Justfile", "Gemfile", "Rakefile"])
@@ -78,6 +85,8 @@ function list(dir: string) {
 function rows(): Row[] {
   const out: Row[] = []
   const q = state.filter.toLowerCase()
+  if (state.recent) return newest.files.map((f) => ({ key: f.path, path: f.path, name: basename(f.path), depth: 0, dir: false, open: false, note: age(f.mtimeMs) }))
+    .filter((r) => r.name.toLowerCase().includes(q))
   const folder = (root: number, path: string, name: string, depth: number) => {
     const key = keyOf(root, path)
     if (expanded.has(key) && !listings.has(path)) list(path)
@@ -97,6 +106,23 @@ function rows(): Row[] {
   return out
 }
 
+// ── newest files ─────────────────────────────────────────────────────────────────────────
+let newest = { at: 0, files: [] as RecentFile[] }
+function readNewest() {
+  const files = recentFiles(ROOTS, { ignore: CFG.ignore, extensions: [...MARKDOWN, ...HTML] })
+  newest = { at: Date.now(), files }
+}
+
+/** Switch the left pane between the tree and the newest files. Each keeps its own cursor; the open file wins over it. */
+function showRecent(on: boolean) {
+  Object.assign(state, { recent: on, cur: state.other, other: state.cur, idx: 0, treeTop: 0, follow: true, filter: "", typing: false })
+  if (on) readNewest()
+  const open = state.doc?.path
+  if (!open) return
+  if (!on) reveal(open)
+  else if (newest.files.some((f) => f.path === open)) state.cur = open
+}
+
 /** Expand the folders above a file and put the cursor on it. */
 function reveal(file: string) {
   const root = ROOTS.findIndex((r) => file.startsWith(r.endsWith(sep) ? r : r + sep))
@@ -113,10 +139,12 @@ function reveal(file: string) {
 
 // ── the open file ────────────────────────────────────────────────────────────────────────
 type Doc = {
-  path: string; kind: "markdown" | "code" | "text"; raw: boolean; offset: number
+  path: string; kind: "markdown" | "html" | "code" | "text"; raw: boolean; offset: number
   /** What the file looked like at the last read; "" before the first one. */
   sig: string; version: number; at: number; seen: boolean
-  source: string; front: string[]; body: string; count: number
+  source: string; front: string[]
+  /** The markdown to render: the source without its frontmatter, or an HTML page as markdown. */
+  body: string; count: number
   /** Why the file isn't shown, in one line. */
   say: string
 }
@@ -124,7 +152,7 @@ type Doc = {
 function openFile(path: string) {
   if (state.doc?.path === path) return
   const ext = extname(path).toLowerCase()
-  const kind = MARKDOWN.has(ext) ? "markdown" : CODE.has(ext) || CODE_NAMES.has(basename(path)) ? "code" : "text"
+  const kind = MARKDOWN.has(ext) ? "markdown" : HTML.has(ext) ? "html" : CODE.has(ext) || CODE_NAMES.has(basename(path)) ? "code" : "text"
   state.doc = { path, kind, raw: false, offset: 0, sig: "", version: 0, at: 0, seen: false, source: "", front: [], body: "", count: 0, say: "" }
   load(state.doc)
 }
@@ -152,7 +180,7 @@ function load(d: Doc) {
   if (bytes.includes(0)) { d.say = `${name} has binary content (${size(st.size)}), so it isn't shown.`; return }
   d.source = bytes.toString("utf8").replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n")
   d.count = d.source ? d.source.replace(/\n$/, "").split("\n").length : 0
-  d.body = d.source
+  d.body = d.kind === "html" ? htmlToMarkdown(d.source) : d.source
   // Frontmatter starts with a `key:` line (after any comments): a page may also open with a --- rule.
   const fm = d.kind === "markdown" ? d.source.match(/^---[ \t]*\n(?=(?:#[^\n]*\n)*[\w"'.-]+:(?:[ \t]|\n))([\s\S]*?)\n---[ \t]*(?:\n|$)/) : null
   if (fm) { d.front = fm[1]!.split("\n").filter((l) => l.trim()); d.body = d.source.slice(fm[0].length) }
@@ -181,13 +209,64 @@ function lay(frame: Frame, d: Doc, w: number): Line[] {
   const note = (t: string): Line => [{ text: truncate(t, w), style: s(C.faint) }]
   if (d.say) return wrap(d.say, w).map((t) => [{ text: t, style: s(C.sub) }])
   if (!d.source.trim()) return [note("(empty file)")]
-  if (d.raw || d.kind === "text") return plainRows(d.source, w).map((t) => [{ text: t, style: s(C.text) }])
+  const plain = (source: string): Line[] => plainRows(source, w).map((t) => [{ text: t, style: s(C.text) }])
+  if (d.raw || d.kind === "text") return plain(d.source)
   if (d.kind === "code") return codeRows(frame, d.source, w, s(C.faint))
+  if (!d.body.trim()) return [note(d.kind === "html" ? "This page has no text of its own: o opens it, r shows its source." : "(only frontmatter: r shows it)")]
+  // Without the renderer nothing takes out the backslashes htmlToMarkdown wrote.
+  const long = (md: string) => plain(d.kind === "html" ? md.replace(/\\([!-/:-@[-`{-~]|$)/gm, "$1") : md)
   const more = d.front.length - FRONT
   const front = d.front.slice(0, FRONT).map(note)
   if (more > 0) front.push(note(`… ${more} more line${more === 1 ? "" : "s"} (r shows them)`))
   if (front.length) front.push([])
-  return [...front, ...render(frame, MD_THEME, d.body, w)]
+  return front.concat(markdownRows(d.body, (md) => render(frame, MD_THEME, md, w), long))
+}
+
+const bare = (l: string) => l.replace(/^(?: {0,3}>)+ ?/, "") // a quote's line without its marks
+const HEADING = /^ {0,3}#{1,6}\s/
+const ITEM_OR_RULE = /^\s*(?:[-*+]|\d{1,9}[.)])(?:\s|$)|^ {0,3}([-*_])(?:\s*\1){2,}\s*$/
+const FENCE = /^(?:[\s>]|[-*+] |\d{1,9}[.)] )*(`{3,}|~{3,})/
+
+/** Where the block that starts at line `i` ends, and whether it has a paragraph too long for the renderer. */
+function blockAt(lines: string[], i: number): { end: number; long: boolean } {
+  const at = lines[i]!, fence = at.match(FENCE)?.[1]
+  let end = i + 1
+  if (fence) {
+    while (end < lines.length && !lines[end]!.replace(/^[\s>]+/, "").startsWith(fence)) end++
+    return { end: end + 1, long: false }
+  }
+  if (at.includes("|") && /^[\s|:-]*-[\s|:-]*$/.test(lines[end] ?? "")) { // a table: each row by itself
+    while (lines[end]?.includes("|")) end++
+    return { end, long: lines.slice(i, end).some((l) => l.length > LONG) }
+  }
+  let size = at.length
+  const quoted = bare(at) !== at
+  if (!HEADING.test(bare(at))) for (; end < lines.length; end++) {
+    const l = lines[end]!, b = bare(l)
+    if (!b.trim() || HEADING.test(b) || ITEM_OR_RULE.test(b) || FENCE.test(b) || (b !== l && !quoted)) break
+    size += l.length + 1
+  }
+  return { end, long: size > LONG }
+}
+
+/** Markdown laid out by `render`, except its paragraphs over LONG characters, which go to `long`. */
+function markdownRows(source: string, render: (md: string) => Line[], long: (md: string) => Line[]): Line[] {
+  if (source.length <= LONG) return render(source)
+  const lines = source.split("\n")
+  let out: Line[] = [], from = 0
+  const add = (to: number, draw: (md: string) => Line[]) => {
+    const part = lines.slice(from, to).join("\n")
+    if (part.trim()) out = out.concat(out.length ? [[]] : [], draw(part))
+    from = to
+  }
+  for (let i = 0; i < lines.length;) {
+    if (!lines[i]!.trim()) { i++; continue }
+    const block = blockAt(lines, i)
+    if (block.long) { add(i, render); add(block.end, long) }
+    i = block.end
+  }
+  add(lines.length, render)
+  return out
 }
 
 /** Text as it is: a line that fits is untouched, a longer one wraps under its own indent. */
@@ -223,13 +302,15 @@ const state = {
   doc: undefined as Doc | undefined, focus: "tree" as "tree" | "reader", narrow: false,
   /** The row the cursor is on, by key, so rows that come and go above it don't move it; and its last index. */
   cur: keyOf(0, ROOTS[0]!), idx: 0, treeTop: 0, follow: true,
+  /** The left pane shows the newest files, not the tree; `other` is the cursor of the one not shown. */
+  recent: false, other: "",
   filter: "", typing: false, help: false, helpTop: 0, flash: "", flashAt: 0,
   tree: NONE, body: NONE, total: 0,
 }
 
-function ago(ms: number) {
+function age(ms: number) {
   const s = Math.max(0, Math.round((Date.now() - ms) / 1000))
-  return s < 60 ? `${s}s ago` : s < 3600 ? `${Math.floor(s / 60)}m ago` : s < 86400 ? `${Math.floor(s / 3600)}h ago` : `${Math.floor(s / 86400)}d ago`
+  return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m` : s < 86400 ? `${Math.floor(s / 3600)}h` : `${Math.floor(s / 86400)}d`
 }
 /** The end of a path: the file name matters more than where it starts. */
 function pathTail(p: string, w: number) {
@@ -249,9 +330,12 @@ function view(frame: Frame) {
 
   // Header.
   const x = text(frame, 1, head.y, " FILES ", s(C.bg, C.badge, { bold: true })) + 1
-  const info = d && !d.say ? `${d.raw && d.kind !== "text" ? "raw · " : ""}${d.count} line${d.count === 1 ? "" : "s"} · changed ${ago(d.at)}` : ""
+  const facts = d && !d.say ? `${d.raw && d.kind !== "text" ? "raw · " : ""}${d.count} line${d.count === 1 ? "" : "s"} · changed ${age(d.at)} ago` : ""
+  // That a page is shown as text matters more than the facts: without room for both, it stays.
+  const page = d?.kind === "html" && !d.raw && !d.say
+  const info = !page ? facts : [`shown as text, o opens the page · ${facts}`, "shown as text, o opens the page", "as text · o: page"].find((t) => W - x - t.length >= 24) ?? ""
   const title = d ? tilde(d.path) : ROOTS.length > 1 ? `${ROOTS.length} folders` : tilde(ROOTS[0]!)
-  const end = text(frame, x, head.y, pathTail(title, Math.max(8, W - x - (W > 60 ? info.length + 3 : 1))), s(C.text, C.bg, { bold: true }))
+  const end = text(frame, x, head.y, pathTail(title, Math.max(8, W - x - (W > 60 || page ? info.length + 3 : 1))), s(C.text, C.bg, { bold: true }))
   if (end + info.length + 2 < W) text(frame, W - info.length - 1, head.y, info, s(C.faint))
   text(frame, 0, rule.y, "─".repeat(W), s(C.rule))
 
@@ -268,9 +352,11 @@ function view(frame: Frame) {
   if (state.help) return drawHelp(frame, main, foot.y, s)
 
   // Footer: the keys of the pane with the focus, then a message or the place in the file.
-  const keys = state.typing ? ["file name, in the folders opened so far", "↑↓ move", "⏎ open", "esc clears"]
-    : state.focus === "tree" ? ["↑↓ move", "⏎ open", "← collapse", "/ filter", ...(state.filter ? ["esc clears it"] : []), "⇥ reader", "v move", "q close", "? keys"]
-    : ["↑↓ space scroll", "g G ends", ...(d && d.kind !== "text" ? [`r ${d.raw ? "rendered" : "raw"}`] : []), "y copy path", "⇥ tree", "v move", "q close", "? keys"]
+  const other = state.recent ? "t tree" : "t newest"
+  const keys = state.typing ? [state.recent ? "file name, in this list" : "file name, in the folders opened so far", "↑↓ move", "⏎ open", "esc clears"]
+    : state.focus === "tree" ? ["↑↓ move", "⏎ open", ...(state.recent ? [] : ["← collapse"]), "/ filter", ...(state.filter ? ["esc clears it"] : []), other, "⇥ reader", "v move", "q close", "? keys"]
+    : ["↑↓ space scroll", "g G ends", ...(d && d.kind !== "text" ? [`r ${d.raw ? "rendered" : "raw"}`] : []),
+      ...(d ? [`o ${d.kind === "html" ? "browser" : "its app"}`, "e edit", "y copy path"] : []), `⇥ ${state.recent ? "list" : "tree"}`, other, "v move", "q close", "? keys"]
   const top = Math.min(d?.offset ?? 0, maxTop())
   const place = state.flash || (d && !d.say && state.body.rows && state.total > state.body.rows ? `${top + 1}–${Math.min(state.total, top + state.body.rows)} of ${state.total}` : "")
   // What doesn't fit goes, the last key (? lists them all) staying.
@@ -295,6 +381,7 @@ function drawTree(frame: Frame, s: Style) {
   if (state.follow) state.treeTop = scrollIntoView(state.treeTop, state.idx, t.rows, all.length)
   state.follow = false
   state.treeTop = clamp(state.treeTop, 0, Math.max(0, all.length - t.rows))
+  if (state.recent && !newest.files.length) wrap("No markdown or HTML files in these folders yet.", t.columns - 2).forEach((l, i) => text(frame, t.x + 1, t.y + i, l, s(C.faint), t))
   all.slice(state.treeTop, state.treeTop + t.rows).forEach((r, i) => {
     const y = t.y + i
     const on = state.treeTop + i === state.idx
@@ -302,6 +389,13 @@ function drawTree(frame: Frame, s: Style) {
     if (on) paint(frame, { x: t.x, y, columns: t.columns, rows: 1 }, s(C.text, bg))
     const isOpen = !r.dir && r.path === state.doc?.path
     const x = text(frame, t.x + 1 + r.depth * 2, y, r.dir ? (r.open ? "▾ " : "▸ ") : isOpen ? "● " : "  ", s(isOpen ? C.badge : C.faint, bg), t)
+    if (state.recent) { // name, folder, age at the right edge; where there is room, a long name leaves some for the folder
+      const end = t.x + t.columns - 1 - r.note.length, room = end - x - 1, dir = tilde(dirname(r.path))
+      const nx = text(frame, x, y, truncate(r.name, Math.max(1, room > 30 ? room - 11 : room)), s(isOpen ? C.badge : on ? C.text : C.sub, bg, { bold: isOpen || (on && state.focus === "tree") }), t)
+      if (end - nx > 5) text(frame, nx + 1, y, pathTail(dir, end - nx - 2), s(C.faint, bg), t)
+      text(frame, end, y, r.note, s(C.faint, bg), t)
+      return
+    }
     const w = Math.max(1, t.x + t.columns - x - 1 - (r.note ? r.note.length + 1 : 0))
     const nx = text(frame, x, y, (r.depth ? truncate : pathTail)(r.name, w), s(isOpen ? C.badge : r.dir ? C.accent : on ? C.text : C.sub, bg, { bold: isOpen || (on && state.focus === "tree") }), t)
     if (r.note) text(frame, nx + 1, y, r.note, s(C.faint, bg), t)
@@ -332,7 +426,10 @@ const KEYS: [string, string][] = [
   ["/", "filter by file name in the folders opened so far (esc clears it)"],
   ["PgUp PgDn", "scroll the reader a page; space is a page down"],
   ["g G", "start and end of the file"],
-  ["r", "rendered or raw"],
+  ["r", "rendered or raw (a web page: its text or its source)"],
+  ["o", "open the file in its own app: a web page in the browser"],
+  ["e", "edit the file in your editor (files.editor, $VISUAL or $EDITOR), in a new pane"],
+  ["t", "the tree, or the newest markdown and HTML files in its folders"],
   ["y", "copy the open file's path"],
   ["click / wheel", "select and open; scroll the pane under the pointer"],
   ["v", "move this view: right → below → left → above → tab (remembered)"],
@@ -362,6 +459,39 @@ function copyText(t: string, frame: Frame) {
     try { execFileSync(cmd, args, { input: t, stdio: ["pipe", "ignore", "ignore"], timeout: 5000 }); return } catch {}
   }
   frame.copy(t)
+}
+
+let rexBin = process.env.REX_BIN ?? ""
+/** Run rex without stopping the view; `done` gets "" or the first line of what went wrong. */
+function rex(args: string[], done: (err: string) => void) {
+  // As in place.ts: a view opened by a ctrl+b key may not have rex on its PATH.
+  if (!rexBin) try { rexBin = execFileSync("/bin/sh", ["-lc", "command -v rex"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() } catch {}
+  execFile(rexBin ||= "rex", args, (e, _, err) => done(e ? (err.trim() || e.message).split("\n")[0]! : ""))
+}
+
+/** o: the open file in its own app, on the computer the Rex app runs on. */
+function openOutside() {
+  const file = state.doc?.path
+  if (!file) return flash("no file is open")
+  rex(["open", file], (err) => flash(err ? `couldn't open it: ${err}` : `opened ${basename(file)}`))
+}
+
+/** The editor's command as words, with the file's path in it; empty when no editor is set. */
+function editorWords(file: string): string[] {
+  const cmd = [CFG.editor, process.env.VISUAL, process.env.EDITOR].map((c) => String(c ?? "").trim()).find(Boolean) ?? ""
+  // Split here, not by a shell, so nothing in a path needs quoting. Quotes hold words together; ~/ is the home folder.
+  const words = (cmd.match(/(?:[^\s"']|"[^"]*"|'[^']*')+/g) ?? []).map((a) => a.replace(/"([^"]*)"|'([^']*)'/g, "$1$2").replace(/^~(?=\/)/, HOME))
+  if (words.length && !cmd.includes("{file}")) words.push("{file}")
+  return words.map((a) => a.replaceAll("{file}", () => file))
+}
+
+/** e: the open file in your editor, in a pane under this one that closes with it. */
+function edit() {
+  if (!state.doc) return flash("no file is open")
+  const words = editorWords(state.doc.path), pane = process.env.REX_BLOCK
+  if (!words.length) return flash("no editor: set files.editor in config.json (or $VISUAL, $EDITOR)")
+  if (!pane) return flash("not running inside Rex")
+  rex(["split", "-b", pane, "--split=below", "--ratio", "60", "--", ...words], (err) => { if (err) flash(`couldn't open the editor: ${err}`) })
 }
 
 /** Where the cursor is in the rows: on its row, or where that row was when it is gone. */
@@ -409,7 +539,7 @@ function setFilter(f: string) {
   if (f) moveTo(Math.max(0, all.findIndex((r) => !r.dir)), all)
   state.follow = true
 }
-function clearFilter() { state.filter = ""; state.typing = false; state.follow = true; if (state.doc) reveal(state.doc.path) }
+function clearFilter() { state.filter = ""; state.typing = false; state.follow = true; if (state.doc && !state.recent) reveal(state.doc.path) }
 
 const inside = (r: Rect, x: number, y: number) => x >= r.x && x < r.x + r.columns && y >= r.y && y < r.y + r.rows
 function mouse(m: NonNullable<Key["mouse"]>): boolean {
@@ -435,6 +565,7 @@ function mouse(m: NonNullable<Key["mouse"]>): boolean {
 ROOTS.forEach((r, i) => { expanded.add(keyOf(i, r)); list(r) })
 const first = opt("--open")[0] ?? (TARGET && !isDir(TARGET) ? TARGET : "")
 if (first) { openFile(expand(first)); reveal(expand(first)); state.focus = "reader" }
+if (argv().includes("--recent")) showRecent(true)
 
 const app = runApp({
   view,
@@ -467,7 +598,7 @@ const app = runApp({
     if (ch === "q") { app.exit(0); return true }
     if (ch === "v") {
       // The new copy starts in another folder: name the root and the open file in full.
-      const args = [...(FROM_CONFIG ? [] : [ROOTS[0]!]), ...(state.doc ? ["--open", state.doc.path] : [])]
+      const args = [...(FROM_CONFIG ? [] : [ROOTS[0]!]), ...(state.recent ? ["--recent"] : []), ...(state.doc ? ["--open", state.doc.path] : [])]
       flash(moveSelf("files", args, () => app.exit(0)))
       return true
     }
@@ -482,6 +613,9 @@ const app = runApp({
       if (state.doc) { copyText(state.doc.path, frame); flash("path copied") } else flash("no file is open")
       return true
     }
+    if (ch === "o") { openOutside(); return true }
+    if (ch === "e") { edit(); return true }
+    if (ch === "t") { showRecent(!state.recent); state.focus = "tree"; return true }
     if (ch === "r") {
       if (state.doc && state.doc.kind !== "text") { state.doc.raw = !state.doc.raw; state.doc.offset = 0 } else flash(state.doc ? "this file has no rendered form" : "no file is open")
       return true
@@ -510,6 +644,7 @@ const app = runApp({
 
 setInterval(() => {
   if (state.doc) load(state.doc)
+  if (state.recent && state.tree.rows && Date.now() - newest.at >= RECENT_EVERY) readNewest()
   for (const dir of listings.keys()) {
     list(dir)
     // A folder that went away is forgotten, unless it is one of the roots.

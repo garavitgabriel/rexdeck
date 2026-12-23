@@ -50,8 +50,9 @@ export type Config = {
     /** Headings for the other return sections; a partial object keeps the defaults for the rest. */
     headings: ReturnHeadings
   }
-  /** The files view: folders it opens without a PATH, and names its tree leaves out. */
-  files: { roots: string[]; ignore: string[] }
+  /** The files view: folders it opens without a PATH, names it leaves out, and the command its e key runs
+   *  ({file} is the path; without it the path goes at the end). No editor: $VISUAL, then $EDITOR. */
+  files: { roots: string[]; ignore: string[]; editor?: string }
   hubs: Record<string, HubConfig>
   defaultHub?: string
 }
