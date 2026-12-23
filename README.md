@@ -67,6 +67,14 @@ The templates (also in [`templates/`](templates/)) are the formats the builders 
 
 `ctrl+b f` opens the project of the pane you are in. The guide is [docs/files.md](docs/files.md).
 
+![The files view beside a Claude Code session: a report the session wrote opens by itself with its chart, is edited in place, opens as a page in a pane, and a landing page changes colour as its source is edited and saved](docs/demo-files.gif)
+
+![A report a session just wrote, open in the files view with its chart drawn in the page](docs/files-reading.png)
+
+![Editing a page's source in the files view, with the page itself in a pane beside it](docs/files-edit.png)
+
+![The same page a moment after its accent colour was changed and saved](docs/files-webpane.png)
+
 - **Read**: markdown is laid out, code has colours, HTML shows as text, and the open file is drawn again when it changes. `t` lists the newest files.
 - **Move**: the arrows show each file you stop on, `J` and `K` go to the next and previous one, `h` and `l` list a page's headings and links, and `P` lists the places you used lately.
 - **Find**: `ctrl+f` finds text in the page, `S` in all the files of the tree.
