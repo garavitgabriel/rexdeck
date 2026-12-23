@@ -131,7 +131,8 @@ func rexJSON(_ args: [String]) -> [String: Any]? { rexOutput(args).flatMap { try
 func paneName(_ block: String) -> String? {
   if let t = rexJSON(["block", "call", "-b", block, "title"])?["title"] as? String, !t.isEmpty { return t }
   let p = rexJSON(["block", "call", "-b", block, "process"])
-  guard let run = (p?["foreground"] ?? p?["child"]) as? [String: Any], let name = run["name"] as? String else { return nil }
+  // Each on its own: a foreground that is null in the JSON is still a value.
+  guard let run = p?["foreground"] as? [String: Any] ?? p?["child"] as? [String: Any], let name = run["name"] as? String else { return nil }
   let cwd = run["cwd"] as? String ?? ""
   return "\(name) \(cwd == home || cwd.hasPrefix(home + "/") ? "~" + cwd.dropFirst(home.count) : cwd)"
 }
@@ -185,6 +186,7 @@ func look(block: String, titles: inout [String: String]) -> Known {
   return k
 }
 
+let anotherTab = "another tab is showing"
 enum Decision { case show(RexWindow, CGRect), hide(String) }
 func decide(_ k: Known, block: String, windows: [RexWindow], screenHeight: Double, hold: Int? = nil) -> Decision {
   guard let layout = k.layout else { return .hide("rex doesn't answer") }
@@ -196,7 +198,7 @@ func decide(_ k: Known, block: String, windows: [RexWindow], screenHeight: Doubl
   case .sameName: return .hide("can't tell which tab Rex shows: another tab has the same name. Give this one its own")
   case .notShown: break
   }
-  guard let w = windows.first(where: { $0.number == number }) else { return .hide(windows.isEmpty ? "no Rex window is on the screen" : "another tab is showing") }
+  guard let w = windows.first(where: { $0.number == number }) else { return .hide(windows.isEmpty ? "no Rex window is on the screen" : anotherTab) }
   switch spot(block, in: tab, size: contentArea(w.bounds, k.insets).size, gap: k.insets.gap) {
   case .at(let r)?: return .show(w, overlayFrame(window: w.bounds, insets: k.insets, rect: r, screenHeight: screenHeight))
   case .covered(let why)?: return .hide(why)
@@ -319,7 +321,10 @@ final class Helper: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUID
       if let w = windows.first(where: { $0.number == shownOn?.number }), bare(w.title) == strange, Date().timeIntervalSince(unknownSince) < 0.6 { hold = w.number }
     }
     switch decide(known, block: block, windows: windows, screenHeight: firstScreenHeight(), hold: hold) {
-    case .hide(let reason): hide(reason, rexIsThere: shownOn.map { s in windows.contains { $0.number == s.number } } ?? false)
+    case .hide(let reason):
+      // For a tab without a name, a window whose name is nobody's may well be this tab: that isn't "another tab".
+      let unsure = reason == anotherTab && known.tab?.ownName == nil && !unknownTitle.isEmpty
+      hide(unsure ? "can't tell which tab Rex shows: this one has no name of its own. Give it one" : reason, rexIsThere: shownOn.map { s in windows.contains { $0.number == s.number } } ?? false)
     case .show(let w, let f): show(over: w, f, all)
     }
   }

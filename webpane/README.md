@@ -30,15 +30,16 @@ of your checkout (`~` isn't filled in inside the quotes):
 }
 ```
 
-The short form, `rex split -- /path/to/rexdeck-webpane {url}`, splits the pane that has the session's focus. With two Rex windows
-or a second computer attached, that can be a pane in another tab; `-b "$REX_BLOCK"` is always the files view's own.
+The short form, `rex split -- /path/to/rexdeck-webpane {url}`, wasn't tried: without `-b`, Rex splits the focused pane, and
+`-b "$REX_BLOCK"` is always the files view's own.
 
 ## Which Rex window
 
 Rex names each of its windows `<tab> - <session>`, and the page is shown only over the window that has this pane's tab in its
 name. When that can't be told, nothing is shown and the pane says why:
 
-- **Another tab has the same name.** Give this one its own.
+- **Another tab has the same name, or this one has none.** Give it its own. A tab without a name is called after its focused
+  pane, which mostly works.
 - **Window names can't be read.** macOS gives them only to apps with Screen Recording permission, and a program in a pane has
   Rex's. This helper reads names and positions, takes no pictures, and never asks for the permission.
 
