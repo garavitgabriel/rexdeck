@@ -407,6 +407,7 @@ if [ -x webpane/build/rexdeck-webpane ]; then
   [ "$got" = "split|-b|b2|--split=right|--ratio|45|--focus=false|--env|REXDECK_FROM=b2|--env|REXDECK_SIZE=45|--env|REXDECK_CONFIG=$OUT/none.json|--|$me|$url|" ]; is webpane-open-default $? "$got"
   ! PATH="$OUT/argv:$PATH" "$me" --open-beside b2 file:///etc/hosts >/dev/null 2>&1; is webpane-open-refuses $?
 else echo "skip  webpane-open-beside (webpane/build.sh hasn't been run)"; fi
+node test/changes.ts || fail=1 # what git says has changed: a line of its own for each case
 # Selecting with the mouse. The clipboard above starts at clip.1 again for each run here. Where a text is on the screen comes
 # from a capture taken before: the same page at the same size. A press, a drag and a release are one step.
 if node test/selection.ts >/dev/null 2>&1; then echo "ok    selection"; else echo "FAIL  selection (node test/selection.ts says why)"; fail=1; fi
