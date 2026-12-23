@@ -109,6 +109,13 @@
           "default": 90,
           "description": "Under this many columns the list and the page show one at a time, and w swaps them (default 90). 0 always shows both."
         },
+        "maxSize": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 500,
+          "default": 20,
+          "description": "Text files over this many MB are not shown (default 20). Over 2 MB a file is shown raw, without colours or markdown. Pictures have a limit of their own."
+        },
         "editor": {
           "type": "string",
           "description": "Command the e key runs in a new pane to edit the open file, for example \"nvim {file}\". {file} is the file's path; without it the path is added at the end. Not run through a shell. Empty or missing: e edits the file in the view, as E always does; $VISUAL and $EDITOR are not used."

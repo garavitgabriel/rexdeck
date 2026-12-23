@@ -266,6 +266,18 @@ const other = (path: string, text: string) => { writeFileSync(path, text); utime
   ok("leave: d closes, and the file is as it was", send(ed, "d") === "close" && disk(path) === "mine\n", disk(path))
 }
 
+// ── large ones ──
+{
+  // How many colours a line of code has, in a file just under 2 MB and in one over it.
+  const [under, over] = [170_000, 180_000].map((n) => {
+    const { path, ed } = make("const a = 1\n".repeat(n), "a.ts"), app = createTestApp({ view: (frame) => ed.draw(frame, AREA), columns: 60, rows: 16 })
+    const look = (t: string) => { const p = app.find(t)!; return app.cell(p.x, p.y).fg }, looks = new Set([look("const"), look("a = "), look("= 1")]).size
+    type(ed, "// "); send(ed, SAVE)
+    return { looks, saved: disk(path) === "// " + "const a = 1\n".repeat(n) }
+  })
+  ok("over 2 MB there are no colours, and it saves as any other", under!.looks > 1 && over!.looks === 1 && under!.saved && over!.saved, [under, over])
+}
+
 // ── refused ──
 const refused = (text: string | Buffer, name = "big.txt") => {
   const path = join(top, name)
@@ -273,8 +285,9 @@ const refused = (text: string | Buffer, name = "big.txt") => {
   try { open(path); return "opened" } catch (e) { return e instanceof EditorRefused ? `${e.reason}: ${e.message}` : String(e) }
 }
 {
-  const big = refused("a".repeat(3 * 1024 * 1024)), limit = refused("a".repeat(2 * 1024 * 1024)), nul = refused("a\0b\n"), latin = refused(Buffer.from("caf\xe9\n", "latin1"))
-  ok("a 3 MB file is refused, 2 MB is not", big === "size: This file is 3.0 MB. Files over 2 MB can't be edited here." && limit === "opened", [big, limit])
+  const MB = 1024 * 1024, big = refused("a".repeat(11 * MB)), limit = refused("a".repeat(10 * MB)), three = refused("a line of text\n".repeat(3 * MB / 15)), nul = refused("a\0b\n"), latin = refused(Buffer.from("caf\xe9\n", "latin1"))
+  ok("an 11 MB file is refused, 10 MB is not", big === "size: This file is 11.0 MB. Files over 10 MB can't be edited here." && limit === "opened", [big, limit])
+  ok("a 3 MB file opens", three === "opened", three)
   ok("a file with a NUL byte is refused", nul.startsWith("binary: "), nul)
   ok("a file that isn't UTF-8 is refused; a real U+FFFD is not", latin.startsWith("encoding: ") && refused("a \ufffd b\n") === "opened", latin)
 }

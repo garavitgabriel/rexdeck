@@ -61,8 +61,8 @@ export type Config = {
    *  ({file} is the path; without it the path goes at the end). No editor: e edits the file in the view, as E always does.
    *  `browser` is the command its o key opens a page with ({url}, the same way; default `rex open`). `preview` is the
    *  server of those pages: the address it listens on (default 127.0.0.1) and the name in its links (default: that).
-   *  Under `narrow` columns the list and the page show one at a time; 0 always shows both. */
-  files: { roots: string[]; ignore: string[]; narrow: number; editor?: string; browser?: string; preview?: { bind?: string; host?: string }; commands: Record<string, FileCommand> }
+   *  Under `narrow` columns the list and the page show one at a time; 0 always shows both. Text over `maxSize` MB isn't shown. */
+  files: { roots: string[]; ignore: string[]; narrow: number; maxSize: number; editor?: string; browser?: string; preview?: { bind?: string; host?: string }; commands: Record<string, FileCommand> }
   hubs: Record<string, HubConfig>
   defaultHub?: string
 }
@@ -71,7 +71,7 @@ export const DEFAULT_HEADINGS: ReturnHeadings = { questions: "question|needs? yo
 
 const DEFAULTS: Config = {
   builders: { returns: [], repos: [], scanRoot: "~/Projects", days: 14, silentHours: 3, every: 30, questionPattern: DEFAULT_HEADINGS.questions, headings: DEFAULT_HEADINGS },
-  files: { roots: [], ignore: [], narrow: 90, commands: {} },
+  files: { roots: [], ignore: [], narrow: 90, maxSize: 20, commands: {} },
   hubs: {},
 }
 

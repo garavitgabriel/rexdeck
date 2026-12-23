@@ -52,7 +52,10 @@ const CFG = loadConfig().files
 const OWN = new Map(Object.entries(CFG.commands ?? {}).filter(([k, c]) => [...k].length === 1 && !FILES_KEYS.includes(k) && c && typeof c === "object"))
 const labelOf = (k: string, c: FileCommand) => String(c.label ?? k)
 const CFG_EDITOR = String(CFG.editor ?? "").trim()
-const MAX = 2 * 1024 * 1024
+const MB = 1024 * 1024
+/** Text over this isn't shown. No string can hold much more than 500 MB. */
+const MAX = Math.min(Number(CFG.maxSize) > 0 ? Number(CFG.maxSize) : 20, 500)
+const LARGE = 2 // MB over which text is shown as it is: colours and markdown would take seconds, or minutes
 const MAX_IMAGE = 64 * 1024 * 1024
 const NARROW = Number(CFG.narrow) // columns under which one pane shows at a time
 const REST = 120 // ms the cursor rests on a file before it is shown, so holding ↓ doesn't read every file on the way
@@ -236,6 +239,8 @@ function treeKey(ch: string) {
 type Doc = {
   /** An SVG is a picture that is shown as its source: nothing here can draw it. */
   path: string; kind: "markdown" | "html" | "code" | "text" | "image" | "svg"; raw: boolean; offset: number
+  /** The kind its name says. `kind` is what it is shown as: text for a large file. */
+  own: Doc["kind"]
   /** What the file looked like at the last read; "" before the first one. */
   sig: string; version: number; at: number; size: number; seen: boolean
   source: string; front: string[]
@@ -261,7 +266,7 @@ function openFile(path: string, remember = true): Doc {
   if (was && remember && !was.passed) state.back = [...state.back.slice(-99), { path: was.path, raw: was.raw, offset: was.offset }]
   const ext = extname(path).toLowerCase()
   const kind = MARKDOWN.has(ext) ? "markdown" : HTML.has(ext) ? "html" : ext === ".svg" ? "svg" : IMAGE.has(ext) ? "image" : CODE.has(ext) || CODE_NAMES.has(basename(path)) ? "code" : "text"
-  const d: Doc = { path, kind, raw: false, offset: 0, sig: "", version: 0, at: 0, size: 0, seen: false, source: "", front: [], body: "", count: 0, skip: 0, jump: -1, step: 0, mark: -1, say: "" }
+  const d: Doc = { path, kind, own: kind, raw: false, offset: 0, sig: "", version: 0, at: 0, size: 0, seen: false, source: "", front: [], body: "", count: 0, skip: 0, jump: -1, step: 0, mark: -1, say: "" }
   load(d)
   return state.doc = d
 }
@@ -377,6 +382,8 @@ function goToLine(d: Doc, line: number) {
   d.jump = line
 }
 
+/** Shown as it is, because of its size. */
+const large = (d: Doc) => d.own !== "image" && d.size > LARGE * MB && !d.say
 const size = (n: number) => (n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : `${Math.ceil(n / 1024)} KB`)
 
 /** Read the file again if it changed. It is looked up by path each time, so a replaced file is just a changed one. */
@@ -394,7 +401,8 @@ function load(d: Doc) {
     else describe(d)
     return
   }
-  if (st.size > MAX) { d.say = `${name} is ${size(st.size)}. Files over 2 MB aren't shown.`; return }
+  if (st.size > MAX * MB) { d.say = `${name} is ${size(st.size)}. Text over ${MAX} MB isn't shown here (files.maxSize in config.json).`; return }
+  d.kind = large(d) ? "text" : d.own
   let bytes: Buffer
   try { bytes = readFileSync(d.path) } catch (e) {
     const code = (e as NodeJS.ErrnoException).code
@@ -632,7 +640,14 @@ function lay(frame: Frame, d: Doc, w: number, at: number[]): Line[] {
   const note = (t: string): Line => [{ text: truncate(t, w), style: s(C.faint) }]
   if (d.say) return wrap(d.say, w).map((t) => [{ text: t, style: s(C.sub) }])
   if (!d.source.trim()) return [note("(empty file)")]
-  const plain = (source: string, at?: number[]): Line[] => plainRows(source, w, s(C.text), at)
+  const plain = (source: string, at?: number[], first?: number): Line[] => plainRows(source, w, s(C.text), at, first)
+  if (large(d)) {
+    // The note isn't part of the text: nothing of it is copied. Who goes to the first line sees it.
+    const why: Span = { ...note(`${size(d.size)} · over ${LARGE} MB a file is shown raw, without colours: r has nothing to switch to`)[0]!, src: "" }
+    const page = [[why] as Line].concat(plain(d.source, at, 1))
+    at[0] = 0
+    return page
+  }
   if (d.kind === "svg") {
     const info = imageInfo(Buffer.from(d.source)), rows: number[] = [], page = plain(d.source, rows)
     const front = [...(d.raw ? detailsOf(d, info).split("\n") : [captionOf(d, info, ["o opens it"], w)]).map(note), []]
@@ -653,10 +668,18 @@ function lay(frame: Frame, d: Doc, w: number, at: number[]): Line[] {
   return front.concat(page)
 }
 
-/** Text as it is: a line that fits is untouched, a longer one wraps under its own indent. */
-function plainRows(source: string, w: number, style: number, at: number[] = []): Line[] {
-  let row = 0
+/** Text as it is: a line that fits is untouched, a longer one wraps under its own indent. In a large file, whose first row is
+ *  `row`, it is cut at the edge, as code is: finding the words in all of them takes longer than all the rest. */
+function plainRows(source: string, w: number, style: number, at: number[] = [], row = 0): Line[] {
+  const cut = row > 0
   return source.replace(/\n$/, "").split("\n").flatMap((l0, n) => {
+    if (cut && /^[ -~]*$/.test(l0)) { // a column for each character
+      const rows: Line[] = [[{ text: l0.slice(0, w), style }]]
+      for (let from = w; from < l0.length; from += w) rows.push([{ text: l0.slice(from, from + w), style, join: "" } as Span])
+      at[n] = row
+      row += rows.length
+      return rows
+    }
     const l = shown(l0), src = kept(l0), indent = l.match(/^ */)![0].slice(0, Math.floor(w / 2))
     let end = 0
     const rows = widthOf(l) <= w ? [[{ text: l, style, src }]] : wrap(l.trimStart(), w - indent.length).map((x, i): Span[] => {
@@ -1386,7 +1409,7 @@ function rex(args: string[], done: (err: string, out: string) => void) {
 }
 
 /** What o opens in the browser: pages and pictures. */
-const isPage = (d: Doc) => d.kind !== "code" && d.kind !== "text"
+const isPage = (d: Doc) => d.own !== "code" && d.own !== "text"
 let server: undefined | { folders: string; up: Promise<Preview> }
 /** The server of the pages in the folders the tree shows. It gets a copy of them: when the tree starts somewhere else, it
  *  is closed and another one started, so an address handed out before never opens more than it did then. */
@@ -1913,6 +1936,7 @@ const app = runApp({
     }
     if (ch === "s") { leave(() => selectMode(true)); return true }
     if (ch === "c") { copyFile(frame); return true }
+    if (ch && "lhiCr".includes(ch) && state.doc && large(state.doc)) { flash(`over ${LARGE} MB a file is only shown raw`); return true }
     if (ch === "C") { listCode(frame); return true }
     if (ch === "l") { listLinks(); return true }
     if (ch === "h") { listHeadings(); return true }
@@ -1947,9 +1971,11 @@ const app = runApp({
   },
 })
 
+let seconds = 0
 setInterval(() => {
   if (state.select) return // anything drawn now would undo the selection in the terminal
-  if (state.doc) load(state.doc)
+  // A large file is laid out again as a whole, so a log that grows is looked at less often.
+  if (state.doc && (!large(state.doc) || ++seconds % 5 === 0)) load(state.doc)
   if (state.recent && state.tree.rows && Date.now() - newest.at >= RECENT_EVERY) readNewest()
   for (const dir of listings.keys()) {
     list(dir)

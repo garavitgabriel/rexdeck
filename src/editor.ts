@@ -13,7 +13,8 @@ import { dirname, join } from "node:path"
 import { clusterAt, clusterEnd, clusterWidth, createTextEditing, matchesShortcut, paint, text as put, wrap, type Frame, type Key, type Mouse, type Rect, type StyleInput } from "tui"
 import { highlight, langOf, type Kind, type Token } from "./highlight.ts"
 
-const MAX = 2 * 1024 * 1024
+const MAX = 10 // MB
+const PLAIN = 2 * 1024 * 1024 // longer text has no colours, as in the files view
 const STEPS = 1000 // undo
 const TAB = 2 // columns a tab takes, as in the files view
 const WHEEL = 3 // rows
@@ -69,7 +70,7 @@ const before = (a: Row, b: Row) => a.line < b.line || (a.line === b.line && a.ro
 /** A file's text without what the editor keeps for it: a byte order mark, CRLF line ends, the newline at its end. */
 function read(source: string) {
   const size = Buffer.byteLength(source)
-  if (size > MAX) throw new EditorRefused("size", `This file is ${(size / 1024 / 1024).toFixed(1)} MB. Files over 2 MB can't be edited here.`)
+  if (size > MAX * 1024 * 1024) throw new EditorRefused("size", `This file is ${(size / 1024 / 1024).toFixed(1)} MB. Files over ${MAX} MB can't be edited here.`)
   if (source.includes("\0")) throw new EditorRefused("binary", "This file isn't text, so it can't be edited here.")
   const mark = source.startsWith("\ufeff") ? "\ufeff" : ""
   let value = source.slice(mark.length)
@@ -276,9 +277,9 @@ export function createEditor(opts: { path: string; text: string; mtimeMs: number
 
   // ── colours ──
   let coloured = { value: "", from: 0, to: -1, tokens: [] as Token[][] }
-  /** The tokens of lines first…last, or none when the language isn't known or the lines are too long to colour. */
+  /** The tokens of lines first…last, or none when the language isn't known, or the text or its lines are too long to colour. */
   function tokensOf(first: number, last: number): (line: number) => Token[] | undefined {
-    if (!lang) return () => undefined
+    if (!lang || value.length > PLAIN) return () => undefined
     // From the top of the file, because a string or a comment may have opened far above the screen.
     let from = 0
     const end = starts[last]! + lines[last]!.length
