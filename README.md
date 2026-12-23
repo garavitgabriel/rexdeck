@@ -2,7 +2,7 @@
 
 Terminal cockpits for [Claude Code](https://claude.com/claude-code) agents running in [Rex](https://www.superlogical.com/rex), built with [vercel-labs/tui](https://github.com/vercel-labs/tui).
 
-When you run several Claude Code sessions at once (a chief that hands work out, builders in their own git worktrees, background agents), the hard part is knowing which one needs you. rexdeck reads what Claude Code and git already write to disk and shows it as live boards in a Rex pane. It shows who is waiting on you, who is working, what came back, what never got reported, and how full each session's context is. It is read-only: it never pushes, merges or edits your files. The files view can open a file in your own editor, or run a command you set for it.
+When you run several Claude Code sessions at once (a chief that hands work out, builders in their own git worktrees, background agents), the hard part is knowing which one needs you. rexdeck reads what Claude Code and git already write to disk and shows it as live boards in a Rex pane. It shows who is waiting on you, who is working, what came back, what never got reported, and how full each session's context is. The boards are read-only: they never push, merge or change your files. The files view is the one place you can change a file: press `e` to edit it in the pane and save, or run a command you set for it.
 
 ![rexdeck in Rex: a Claude Code session working on the agents board, a builder return read in place, a builder card turning GOAL DONE live, the hub cockpit and the context view](docs/demo.gif)
 
