@@ -16,6 +16,8 @@
   "files": [
     "src",
     "examples",
+    "!examples/demo",
+    "!examples/sandbox",
     "templates",
     "config.schema.json",
     "docs/files.md",
