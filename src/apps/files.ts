@@ -1529,7 +1529,11 @@ async function openOutside() {
   try {
     const url = isPage(d) ? await pageUrl(d.path) : undefined, words = url ? commandWords(CFG.browser, "{url}", url) : []
     if (words.length) { flash(`opening ${name}…`); start(programPath(words[0]!), words.slice(1), dirname(d.path), opened) }
-    else rex(["open", url ?? d.path], opened)
+    else rex(["open", url ?? d.path], (err) => {
+      // Rex opens a file only for an app on another computer, by downloading it. On this one, the system's opener does it.
+      if (!err || url || !/another computer/i.test(err)) return opened(err)
+      execFile(process.platform === "darwin" ? "open" : "xdg-open", [d.path], (e) => opened(e ? `no app on this computer opened ${name}` : ""))
+    })
   } catch (e) { flash(`no preview: ${(e as Error).message}`) }
 }
 
