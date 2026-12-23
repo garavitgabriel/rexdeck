@@ -356,6 +356,8 @@ served() { # name, config, path, log the address is written to. <name>.html is w
 }
 onscreen() { node "$OUT/page.mjs" screen "$1" | grep -qF -- "$2"; } # capture, text
 is() { if [ "$2" = 0 ]; then echo "ok    $1"; else echo "FAIL  $1${3:+ ($3)}"; fail=1; fi; } # name, exit code of the check, what was found
+# Of the preview's checks, the ones in a real browser: a page copied while it is dark, or why they were left out.
+node test/preview.ts 2>/dev/null | grep -E 'dark copy|while it copies' > "$OUT/copy.txt"; cat "$OUT/copy.txt"; [ -s "$OUT/copy.txt" ] && ! grep -q '^FAIL' "$OUT/copy.txt"; is preview-dark-copy $? "$(cat "$OUT/copy.txt")"
 served preview-rex "$D/config.json" "$OUT/my docs/plan.md" "$OUT/rex.log"
 url=$(cat "$OUT/preview-rex.url"); port=$(echo "$url" | sed -n 's,^http://127\.0\.0\.1:\([0-9]*\)/.*,\1,p')
 grep -Eqx "open\|http://127\.0\.0\.1:[0-9]+/[A-Za-z0-9_-]{22}/.*/my%20docs/plan\.md\|" "$OUT/rex.log"; is files-preview-opens $? "$(cat "$OUT/rex.log")"

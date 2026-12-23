@@ -92,6 +92,15 @@ const copier = `const clean = ${cleanHtml}
     for (const t of boxes) t.remove()
     return text
   }
+  /** Do something while the page's scheme is light. WebKit (Safari, the web pane) doesn't put HTML on the clipboard as it is
+   *  written: it reads it in a page of its own and writes that out with the text colour it has there, which is white while
+   *  this page is dark. The change counts once a style is read; nothing is drawn before the page is as it was. */
+  const inLight = (act) => {
+    const root = document.documentElement, was = [root.style.getPropertyValue("color-scheme"), root.style.getPropertyPriority("color-scheme")]
+    root.style.setProperty("color-scheme", "light", "important")
+    void getComputedStyle(root).colorScheme
+    try { act() } finally { root.style.setProperty("color-scheme", ...was); if (!root.getAttribute("style")) root.removeAttribute("style") }
+  }
   let only // text to copy in place of the selection
   addEventListener("copy", (e) => {
     const selection = getSelection()
@@ -100,7 +109,7 @@ const copier = `const clean = ${cleanHtml}
       let html = ""
       for (let i = 0; i < selection.rangeCount; i++) html += clean(htmlOf(selection.getRangeAt(i)))
       const text = textOf(selection)
-      e.clipboardData.setData("text/html", html)
+      inLight(() => e.clipboardData.setData("text/html", html))
       e.clipboardData.setData("text/plain", text)
     } else e.clipboardData.setData("text/plain", only)
     e.preventDefault()

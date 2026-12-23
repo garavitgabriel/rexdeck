@@ -1,6 +1,7 @@
 // The preview server on a folder made for it: what it serves, what it refuses, reloading, and closing.
 // node:http and not fetch: fetch resolves `..` before it asks, and won't set a Host header.
-import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { spawn } from "node:child_process"
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { request, type IncomingHttpHeaders } from "node:http"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -148,6 +149,70 @@ await status("another server's token", 404, plan, { port: named.port })
 await named.close()
 const refused = await startPreview({ roots: [root], bind: "192.0.2.1" }).then(() => "started", (e) => e.code)
 ok("an address this machine doesn't have is an error, not a crash", refused === "EADDRNOTAVAIL", refused)
+
+// ── copying in a real browser, dark and light ──
+/** Chrome without a window, driven over its debugging socket. It has a clipboard of its own, not the computer's.
+ *  undefined when there is none here, or it doesn't start. */
+async function browser() {
+  const program = [process.env.CHROME, "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/Applications/Chromium.app/Contents/MacOS/Chromium", "/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser"].find((p) => p && existsSync(p))
+  if (!program) return undefined
+  const child = spawn(program, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${join(top, "chrome")}`, "--no-first-run", "--no-default-browser-check", "--use-mock-keychain", "--disable-gpu", "about:blank"], { stdio: ["ignore", "ignore", "pipe"] })
+  const ended = new Promise<void>((r) => { child.on("close", () => r()); child.on("error", () => r()) })
+  const address = await new Promise<string>((found) => {
+    let said = ""
+    child.stderr.on("data", (d) => { said += d; const at = said.match(/DevTools listening on (ws:\S+)/)?.[1]; if (at) found(at) })
+    void ended.then(() => found("")); setTimeout(() => found(""), 10_000).unref()
+  })
+  if (!address) { child.kill("SIGKILL"); return undefined }
+  const socket = new WebSocket(address), waiting = new Map<number, (m: any) => void>(), heard = new Map<string, () => void>()
+  let sent = 0
+  await new Promise((r) => { socket.onopen = r })
+  socket.onmessage = (e) => { const m = JSON.parse(String(e.data)); if (m.id) waiting.get(m.id)?.(m); else heard.get(m.method)?.() }
+  const tell = (method: string, params: object = {}, sessionId?: string) => new Promise<any>((done, fail) => {
+    waiting.set(++sent, (m) => (m.error ? fail(new Error(`${method}: ${m.error.message}`)) : done(m.result)))
+    socket.send(JSON.stringify({ id: sent, method, params, sessionId }))
+  })
+  const { targetId } = await tell("Target.createTarget", { url: "about:blank" }), { sessionId } = await tell("Target.attachToTarget", { targetId, flatten: true })
+  const page = (method: string, params?: object) => tell(method, params, sessionId)
+  await page("Page.enable")
+  return {
+    page,
+    async go(url: string) { const loaded = new Promise<void>((r) => heard.set("Page.loadEventFired", r)); await page("Page.navigate", { url }); await loaded },
+    async run(js: string) { const { result, exceptionDetails: e } = await page("Runtime.evaluate", { expression: js, userGesture: true, awaitPromise: true, returnByValue: true }); if (e) throw new Error(e.exception?.description ?? e.text); return result.value },
+    async close() { void tell("Browser.close").catch(() => {}); await ended; socket.close() },
+  }
+}
+copyFileSync(new URL("fixtures/docs/brief.md", import.meta.url), join(root, "brief.md"))
+writeFileSync(join(root, "scheme.html"), '<!doctype html><html style="margin: 0px; color-scheme: dark !important;"><title>x</title><body><h1>Both</h1><p>One <b>two</b></p></body></html>')
+const chrome = await browser()
+if (!chrome) console.log("skip  a dark copy equals a light one: not looked at (no Chrome here, or it didn't start)")
+else {
+  // What Safari and the web pane add to HTML a script copies depends on the page's scheme at that moment (see preview.ts), so that is written down too.
+  await chrome.page("Page.addScriptToEvaluateOnNewDocument", { source: `{ const set = DataTransfer.prototype.setData; window.during = []
+    DataTransfer.prototype.setData = function (type, data) { if (type === "text/html") during.push(getComputedStyle(document.documentElement).colorScheme); return set.call(this, type, data) } }` })
+  /** Copy a page in a scheme, then paste: the HTML and the text that were on the clipboard, the page's scheme while it copied, and whether the page is as it was. */
+  const copied = async (path: string, scheme: string, copy: string) => {
+    await chrome.page("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: scheme }] })
+    await chrome.go(new URL(path, url).href)
+    const look = `JSON.stringify([matchMedia("(prefers-color-scheme: dark)").matches, getComputedStyle(document.documentElement).colorScheme, getComputedStyle(document.body).color, document.documentElement.cloneNode(false).outerHTML])`
+    const was = await chrome.run(look)
+    await chrome.run(copy)
+    const now = await chrome.run(look), during = await chrome.run("during.join()")
+    await chrome.run(`{ const t = document.createElement("textarea"); document.body.append(t); t.focus(); addEventListener("paste", (e) => { window.got = [e.clipboardData.getData("text/html"), e.clipboardData.getData("text/plain")] }, true) }`)
+    await chrome.page("Input.dispatchKeyEvent", { type: "keyDown", key: "v", code: "KeyV", commands: ["paste"] })
+    return { html: (await chrome.run("got[0]")) as string, text: (await chrome.run("got[1]")) as string, during, dark: JSON.parse(was)[0] as boolean, same: was === now, was, now }
+  }
+  const select = `getSelection().selectAllChildren(document.querySelector("main") ?? document.body); document.execCommand("copy")`
+  for (const [name, path, copy] of [
+    ["a selection", `${dir}/brief.md`, select], ["Copy page", `${dir}/brief.md`, `document.querySelector(".tools button").click()`],
+    ["a page kept dark by its address", `${dir}/brief.md?theme=dark`, select], ["an HTML page with ?clean=1", `${dir}/scheme.html?clean=1`, select],
+  ] as const) {
+    const dark = await copied(path, "dark", copy), light = await copied(path, "light", copy)
+    ok(`a dark copy equals a light one: ${name}`, dark.dark && !light.dark && dark.html.includes("<h1>") && dark.html === light.html && dark.text === light.text && !/(?<!-)color\s*:|background|caret-color|text-fill/.test(dark.html), [dark, light])
+    ok(`and the page is light while it copies, then as it was: ${name}`, dark.during === "light" && light.during === "light" && dark.same && light.same, [dark.during, light.during, dark.was, dark.now])
+  }
+  await chrome.close()
+}
 
 await preview.close()
 const gone = await ask(plan).then((a) => a.status, (e) => e.code)
