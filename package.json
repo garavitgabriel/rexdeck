@@ -21,6 +21,7 @@
     "templates",
     "config.schema.json",
     "docs/files.md",
+    "docs/recording.md",
     "webpane/RexdeckWebPane.swift",
     "webpane/build.sh",
     "webpane/README.md",

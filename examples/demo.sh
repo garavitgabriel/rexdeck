@@ -34,7 +34,10 @@ export GIT_CONFIG_GLOBAL=/dev/null # no name, signature or hook of yours in the 
 
 stop() {
   if [ -f "$PIDS" ]; then
-    while read -r p; do kill "$p" 2>/dev/null || true; done < "$PIDS"
+    # Only what is still one of ours: after a restart a number in this file can belong to any other program.
+    while read -r p; do
+      case "$(ps -o command= -p "$p" 2>/dev/null)" in "sleep 86400") kill "$p" 2>/dev/null || true ;; esac
+    done < "$PIDS"
     rm -f "$PIDS"
   fi
 }
