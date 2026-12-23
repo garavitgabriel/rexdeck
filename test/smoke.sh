@@ -296,6 +296,48 @@ same files-copy-code "$OUT/clip.2" "$OUT/block.want"
 # A page that is mostly layout says so on top; a report doesn't.
 files files-layout test/fixtures/html/layout.html "+this page is mostly layout · o opens it in the browser" "+01 How it works" "+0–4s · TRUST Palm resting"
 files files-not-layout test/fixtures/html/report.html "+Checkout latency: week 32" "-mostly layout"
+# Pages in a browser: markdown as HTML, and the server that hands them out.
+for t in md-html preview; do
+  if node "test/$t.ts" >/dev/null 2>&1; then echo "ok    $t"; else echo "FAIL  $t (node test/$t.ts says why)"; fail=1; fi
+done
+# o, then curl on the address it opened while the view runs, then O, q, and curl once more: all in the order they are
+# written here, so the last one says whether the port closed with the view and not with the kill after it.
+served() { # name, config, path, log the address is written to. <name>.html is what curl got, <name>.after its exit code at the end
+  name=$1 config=$2 path=$3 log=$4; : > "$log"
+  { sleep 4; printf o; sleep 3; url=$(grep -o 'http://[^|]*' "$log" | tail -n 1); echo "$url" > "$OUT/$name.url"
+    curl -s -m 5 "$url" > "$OUT/$name.html"
+    head -c "$(wc -c < "$OUT/$name.raw")" "$OUT/$name.raw" > "$OUT/$name.o.all"
+    printf O; sleep 7; cp "$OUT/$name.raw" "$OUT/$name.7s.all"; sleep 5; cp "$OUT/$name.raw" "$OUT/$name.12s.all"
+    printf q; sleep 2; curl -s -m 5 "$url" >/dev/null; echo $? > "$OUT/$name.after"; } |
+    PATH="$OUT/bin:$PATH" HOME="$D/home" REXDECK_CONFIG="$config" REX_BIN="$OUT/rex" COLORTERM=truecolor script -q -t 0 "$OUT/$name.raw" sh -c "stty cols 200 rows 45; exec node src/cli.ts files '$path' --smoke-$$" >/dev/null 2>&1 &
+  pid=$!; sleep 23; pkill -f -- "--smoke-$$" 2>/dev/null; kill $pid 2>/dev/null; wait $pid 2>/dev/null
+}
+onscreen() { node "$OUT/page.mjs" screen "$1" | grep -qF -- "$2"; } # capture, text
+is() { if [ "$2" = 0 ]; then echo "ok    $1"; else echo "FAIL  $1${3:+ ($3)}"; fail=1; fi; } # name, exit code of the check, what was found
+served preview-rex "$D/config.json" "$OUT/my docs/plan.md" "$OUT/rex.log"
+url=$(cat "$OUT/preview-rex.url"); port=$(echo "$url" | sed -n 's,^http://127\.0\.0\.1:\([0-9]*\)/.*,\1,p')
+grep -Eqx "open\|http://127\.0\.0\.1:[0-9]+/[A-Za-z0-9_-]{22}/.*/my%20docs/plan\.md\|" "$OUT/rex.log"; is files-preview-opens $? "$(cat "$OUT/rex.log")"
+has files-preview-page preview-rex.html '<h1 id="quarterly-plan">Quarterly plan</h1>' "<td>Checkout rework</td>" '<pre><code class="language-sh">'
+onscreen "$OUT/preview-rex.o.all" "preview on :${port:-none}"; is files-preview-header $?
+grep -qxF -- "${url:-none}" "$OUT"/clip.[0-9]*; is files-preview-copied $?
+onscreen "$OUT/preview-rex.7s.all" "copied $url"; is files-preview-shown $?
+! onscreen "$OUT/preview-rex.12s.all" "copied $url"; is files-preview-shown-10s $?
+[ "$(cat "$OUT/preview-rex.after")" = 7 ]; is files-preview-closes $? "curl says $(cat "$OUT/preview-rex.after"), not 7: refused"
+# files.browser instead of rex. Its words are split without a shell: a name with a space in quotes, a $ that stays one.
+cat > "$OUT/my browser" <<END
+#!/bin/sh
+printf '%s|' "\$@" >> "$OUT/browser.log"; echo >> "$OUT/browser.log"
+END
+chmod +x "$OUT/my browser"
+printf '{ "files": { "browser": "\\"%s\\" --title \\"a $HOME\\" {url} --beside" } }' "$OUT/my browser" > "$OUT/browser.json"
+: > "$OUT/rex.log"
+served preview-own "$OUT/browser.json" test/fixtures/html/report.html "$OUT/browser.log"
+grep -Eqx -- "--title\|a \\\$HOME\|http://127\.0\.0\.1:[0-9]+/[A-Za-z0-9_-]{22}/.*/test/fixtures/html/report\.html\|--beside\|" "$OUT/browser.log" && [ ! -s "$OUT/rex.log" ]; is files-preview-browser $? "$(cat "$OUT/browser.log" "$OUT/rex.log")"
+has files-preview-html preview-own.html "$(sed -n 1p test/fixtures/html/report.html)" "new EventSource"
+[ "$(cat "$OUT/preview-own.after")" = 7 ]; is files-preview-browser-closes $?
+# Any other file opens as before: itself, and no server.
+steps keys-code-open "$OUT/my docs/sample.ts" o
+has files-open-code rex.log "open|$OUT/my docs/sample.ts|"
 if command -v rex >/dev/null 2>&1; then view agents "agents" agents; else echo "skip  agents (rex not installed)"; fi
 sh examples/demo.sh --stop >/dev/null
 rm -rf "$OUT"

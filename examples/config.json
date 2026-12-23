@@ -26,6 +26,11 @@
       "build"
     ],
     "editor": "nvim {file}",
+    "browser": "rex open {url}",
+    "preview": {
+      "bind": "127.0.0.1",
+      "host": "127.0.0.1"
+    },
     "commands": {
       "a": {
         "label": "to a session",

@@ -107,6 +107,25 @@
           "type": "string",
           "description": "Command the e key runs in a new pane to edit the open file, for example \"nvim {file}\". {file} is the file's path; without it the path is added at the end. Not run through a shell. Empty or missing: $VISUAL, then $EDITOR."
         },
+        "browser": {
+          "type": "string",
+          "description": "Command the o key opens a markdown or HTML file's page with, for example one that opens a browser pane beside the terminal. {url} is the page's address; without it the address is added at the end. Not run through a shell. Empty or missing: rex open."
+        },
+        "preview": {
+          "type": "object",
+          "description": "The small web server behind o and O. It starts with the first of them and stops when the view closes.",
+          "additionalProperties": false,
+          "properties": {
+            "bind": {
+              "type": "string",
+              "description": "Address it listens on (default 127.0.0.1, this machine only). A private network address lets a phone on that network open the pages."
+            },
+            "host": {
+              "type": "string",
+              "description": "Name or address used in the links (default: bind). Requests under any other name are refused, so set it when bind is 0.0.0.0."
+            }
+          }
+        },
         "commands": {
           "type": "object",
           "description": "Your own keys in the files view: one character → what it does with the open file. A key the view uses itself is ignored; rexdeck doctor names it.",
