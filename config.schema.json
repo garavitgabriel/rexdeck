@@ -167,6 +167,17 @@
           "additionalProperties": false,
           "description": "Pictures in the markdown page they stand in. false shows their alt text only."
         },
+        "changes": {
+          "type": "object",
+          "description": "What the marks in the tree, the list of changed files (M) and a file's diff (D) go by.",
+          "additionalProperties": false,
+          "properties": {
+            "since": {
+              "type": "string",
+              "description": "A branch or commit to compare with, for example \"main\", for sessions that commit as they go. Empty or missing: the last commit, so only what isn't committed shows. B in the list of changed files switches between the two."
+            }
+          }
+        },
         "editor": {
           "type": "string",
           "description": "Command the e key runs in a new pane to edit the open file, for example \"nvim {file}\". {file} is the file's path; without it the path is added at the end. Not run through a shell. Empty or missing: e edits the file in the view, as E always does; $VISUAL and $EDITOR are not used."

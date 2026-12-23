@@ -44,7 +44,7 @@ export type HubConfig = {
 export type FileCommand = { label: string; run?: string; send?: string }
 
 /** The one-character keys the files view uses itself, so `files.commands` can't have them. */
-export const FILES_KEYS = [..."bcdeghijklnopqrstuvwxyzCEFGJKOPZ01[]/?+-~`,. "]
+export const FILES_KEYS = [..."bcdeghijklnopqrstuvwxyzBCDEFGJKMNOPRSZ01[]/?+-~`,. "]
 
 /** What a file is to the files view, for `files.followTypes`. */
 export type FollowType = "markdown" | "html" | "pictures" | "code" | "text"
@@ -66,8 +66,9 @@ export type Config = {
    *  server of those pages: the address it listens on (default 127.0.0.1) and the name in its links (default: that).
    *  Under `narrow` columns the list and the page show one at a time; 0 always shows both. Text over `maxSize` MB isn't shown.
    *  `follow` starts it opening each file that is written, of the `followTypes`, also in the ignored folders named in
-   *  `followAlso`. `inlineImages`: the most rows a picture in a page takes (default 40% of the pane's), or false for none. */
-  files: { roots: string[]; ignore: string[]; narrow: number; maxSize: number; follow: boolean; followTypes: FollowType[]; followAlso: string[]; inlineImages: false | { maxRows?: number }; editor?: string; browser?: string; preview?: { bind?: string; host?: string }; commands: Record<string, FileCommand> }
+   *  `followAlso`. `inlineImages`: the most rows a picture in a page takes (default 40% of the pane's), or false for none.
+   *  `changes.since`: a branch or commit to compare the changed files with, in place of the last commit. */
+  files: { roots: string[]; ignore: string[]; narrow: number; maxSize: number; follow: boolean; followTypes: FollowType[]; followAlso: string[]; inlineImages: false | { maxRows?: number }; changes?: { since?: string }; editor?: string; browser?: string; preview?: { bind?: string; host?: string }; commands: Record<string, FileCommand> }
   hubs: Record<string, HubConfig>
   defaultHub?: string
 }

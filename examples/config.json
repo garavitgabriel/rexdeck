@@ -39,6 +39,9 @@
     "inlineImages": {
       "maxRows": 20
     },
+    "changes": {
+      "since": "main"
+    },
     "editor": "nvim {file}",
     "browser": "rex open {url}",
     "preview": {

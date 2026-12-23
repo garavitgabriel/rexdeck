@@ -7,14 +7,16 @@
 // ctrl+b key was pressed in (REXDECK_FROM), or of this process, opened down to the folder that pane is in.
 // It writes to a file only when you edit it here and save.
 //
-// Left: the tree. A folder is read when it is expanded, and again when its contents change. The file the cursor rests on
+// Left: the tree, with what git says has changed (src/changes.ts). A folder is read when it is expanded, and again when its contents change. The file the cursor rests on
 // shows on the right; J and K go to the next and previous one from there. - starts the tree a folder higher, . at the
 // folder under the cursor, ~ at home; ` goes back to where it started before, P lists the places used lately (kept in the
 // state folder); z closes every folder and Z opens the way to the open file. t (or --recent)
 // shows the newest markdown, HTML and image files under the same folders instead, read again every 10 seconds.
 // F (or --follow, or files.follow) opens each file that is written there by itself, but not while you are using the page
 // (src/recent.ts watches the folders); then the footer names it and Enter opens it.
-// Right: the open file. Markdown is rendered; HTML is shown as text; code gets colours and line numbers; other
+// S finds text in all the files of the tree (src/search.ts) and lists the matches in its place, R shows them again; M lists the
+// changed files alone, compared with the last commit or with files.changes.since (B).
+// Right: the open file. ctrl+f finds text in it, D shows its diff. Markdown is rendered; HTML is shown as text; code gets colours and line numbers; other
 // text is shown as it is. A picture is drawn in the pane (src/image.ts reads it), a GIF plays, and an SVG shows its source.
 // The pictures of a markdown page are drawn in it, over their alt text (files.inlineImages).
 // o opens a markdown, HTML or image file in the browser (src/preview.ts serves it, from the
@@ -33,7 +35,8 @@ import { tmpdir } from "node:os"
 import { basename, dirname, extname, join, relative, sep } from "node:path"
 import { stripVTControlCharacters } from "node:util"
 import { Worker } from "node:worker_threads"
-import { clusterAt, clusterEnd, clusterWidth, colorDepthOf, createImage, createMarkdown, defaultTheme, drawImage, drawLines, freeImage, matchesShortcut, paint, runApp, scrollIntoView, split, text, truncate, widthOf, wrap, createCells, setCell, setCluster, type Frame, type Image, type Key, type Line, type Rect, type StyleInput, type Theme } from "tui"
+import { clusterAt, clusterEnd, clusterWidth, colorDepthOf, createImage, createMarkdown, createTextEditing, defaultTheme, drawImage, drawLines, freeImage, matchesShortcut, paint, runApp, scrollIntoView, split, text, truncate, widthOf, wrap, createCells, setCell, setCluster, type Frame, type Image, type Key, type Line, type Rect, type StyleInput, type Theme } from "tui"
+import { changedFiles, fileDiff, since, watchChanges, type Change, type Changes, type DiffLine, type FileDiff, type NoChanges, type Watch } from "../changes.ts"
 import { FILES_KEYS, HOME, STATE_DIR, argv, expand, loadConfig, opt, type FileCommand } from "../config.ts"
 import { createEditor, type Editor } from "../editor.ts"
 import { highlight, langOf, type Kind } from "../highlight.ts"
@@ -44,11 +47,15 @@ import { anchorOf, headings, links, type Heading, type Link } from "../md-outlin
 import { moveSelf, paneCwd } from "../place.ts"
 import { startPreview, type Preview } from "../preview.ts"
 import { IMAGES, recentFiles, watchFiles, type RecentFile } from "../recent.ts"
+import { groupByFile, type FileGroup, type FileMatch, type SearchItem } from "../search.ts"
 import { amount, goesOn, kept, lineAt, same, shown, startOf, textOf, union, wordAt, type Pos, type Range, type Span } from "../selection.ts"
 
 // tui reads a plain number as a 256-palette index; truecolor must be "#rrggbb".
 const hex = (n: number) => `#${n.toString(16).padStart(6, "0")}` as `#${string}`
 const C = { bg: 0x0b0d10, card: 0x14171c, sel: 0x1c2633, text: 0xeceff4, sub: 0x9aa3ae, faint: 0x5b6470, rule: 0x232830, accent: 0x7cc4ff, badge: 0xb18cff, code: 0xffcf70, italic: 0xd9c8f5 }
+/** A change's colours: its mark and its text in a diff, the row it is on, and the words in it that changed. On its own dark
+ *  background, as all of the view, so they hold on a light terminal too; the signs beside them say the same. */
+const ADDED = { fg: 0x8fd6a0, row: 0x11241a, word: 0x1f5a35 }, REMOVED = { fg: 0xf2a3a3, row: 0x2a1518, word: 0x74282f }
 const SYNTAX: Record<Kind, number> = { plain: C.text, keyword: C.badge, string: 0x8fd6a0, comment: 0x7a8594, number: C.code, key: C.accent, punct: C.sub }
 
 const CFG = loadConfig().files
@@ -59,6 +66,8 @@ const CFG_EDITOR = String(CFG.editor ?? "").trim()
 const MB = 1024 * 1024
 /** Text over this isn't shown. No string can hold much more than 500 MB. */
 const MAX = Math.min(Number(CFG.maxSize) > 0 ? Number(CFG.maxSize) : 20, 500)
+/** What the changed files are compared with, when it isn't the last commit. */
+const SINCE = String(CFG.changes?.since ?? "").trim()
 const LARGE = 2 // MB over which text is shown as it is: colours and markdown would take seconds, or minutes
 const MAX_IMAGE = 64 * 1024 * 1024
 const NARROW = Number(CFG.narrow) // columns under which one pane shows at a time
@@ -109,7 +118,15 @@ function projectOf(dir: string): string {
 }
 
 // ── tree ─────────────────────────────────────────────────────────────────────────────────
-type Row = { key: string; path: string; name: string; depth: number; dir: boolean; open: boolean; note: string }
+type Row = {
+  key: string; path: string; name: string; depth: number; dir: boolean; open: boolean; note: string
+  /** What git says of the file. A deleted one has a row where it was. */
+  change?: Change
+  /** In the results of a search: one match, under the row of its file. */
+  match?: FileMatch
+}
+/** What the left pane lists: the tree, the newest files, the results of a search, or the changed files. */
+type Side = "tree" | "recent" | "results" | "changed"
 type Listing = { at: number; entries: { name: string; dir: boolean }[]; err: string }
 const listings = new Map<string, Listing>()
 const expanded = new Set<string>()
@@ -124,6 +141,7 @@ const splitKey = (key: string) => { const at = key.indexOf("\0"); return { root:
 function list(dir: string) {
   const at = stat(dir)?.mtimeMs ?? -1
   if (listings.get(dir)?.at === at) return
+  if (listings.has(dir)) changedOnDisk()
   try {
     const entries = readdirSync(dir, { withFileTypes: true })
       .filter((e) => !hidden(e.name) || came.has(join(dir, e.name)))
@@ -140,7 +158,13 @@ function list(dir: string) {
 function rows(): Row[] {
   const out: Row[] = []
   const q = state.filter.toLowerCase()
-  if (state.recent) return newest.files.map((f) => ({ key: f.path, path: f.path, name: basename(f.path), depth: 0, dir: false, open: false, note: age(f.mtimeMs) }))
+  const flat = { depth: 0, dir: false, open: false, note: "" }
+  if (state.side === "recent") return newest.files.map((f) => ({ ...flat, key: f.path, path: f.path, name: basename(f.path), note: age(f.mtimeMs) }))
+    .filter((r) => r.name.toLowerCase().includes(q))
+  if (state.side === "results") return results.groups.filter((g) => basename(g.path).toLowerCase().includes(q)).flatMap((g): Row[] => [
+    { ...flat, key: g.path, path: g.path, name: inRoot(g.path), note: `${g.count}${g.count >= PER_FILE ? "+" : ""}` }, ...g.matches.map((m): Row => ({ ...flat, key: matchKey(m), path: m.path, name: "", match: m })),
+  ])
+  if (state.side === "changed") return git.list.map((path) => ({ ...flat, key: path, path, name: inRoot(path), change: git.files.get(path) }))
     .filter((r) => r.name.toLowerCase().includes(q))
   const folder = (root: number, path: string, name: string, depth: number) => {
     const key = keyOf(root, path)
@@ -148,10 +172,10 @@ function rows(): Row[] {
     const l = listings.get(path)
     const row: Row = { key, path, name, depth, dir: true, open: q ? !!l : expanded.has(key), note: l?.err ?? "" }
     const at = out.push(row)
-    if (row.open) for (const e of l?.entries ?? []) {
+    if (row.open) for (const e of withDeleted(path, l?.entries ?? [])) {
       const p = join(path, e.name)
       if (e.dir) folder(root, p, e.name, depth + 1)
-      else if (!q || e.name.toLowerCase().includes(q)) out.push({ key: keyOf(root, p), path: p, name: e.name, depth: depth + 1, dir: false, open: false, note: "" })
+      else if (!q || e.name.toLowerCase().includes(q)) out.push({ ...flat, key: keyOf(root, p), path: p, name: e.name, depth: depth + 1, change: git.files.get(p) })
     }
     if (!q || out.length > at) return
     row.open = false
@@ -168,14 +192,255 @@ function readNewest() {
   newest = { at: Date.now(), files }
 }
 
-/** Switch the left pane between the tree and the newest files. Each keeps its own cursor; the open file wins over it. */
-function showRecent(on: boolean) {
-  Object.assign(state, { recent: on, cur: state.other, other: state.cur, idx: 0, treeTop: 0, follow: true, filter: "", typing: false })
-  if (on) readNewest()
-  const open = state.doc?.path
-  if (!open) return
-  if (!on) reveal(open)
-  else if (newest.files.some((f) => f.path === open)) state.cur = open
+/** Have the left pane list something else. Each list keeps its own cursor; the open file wins over it. */
+function showSide(to: Side) {
+  state.curs[state.side] = state.cur
+  Object.assign(state, { side: to, cur: state.curs[to] ?? "", idx: 0, treeTop: 0, follow: true, filter: "", typing: false })
+  if (to === "recent") readNewest()
+  if (to === "changed") void readChanges()
+  if (to !== "results") { // which keeps its place, and whose match is marked in the page
+    pointAt(state.doc?.path)
+    if (find.listed) endFind()
+  }
+}
+/** Put the cursor of the list on a file, when it is in there. In the tree, the folders above it are opened. */
+function pointAt(path: string | undefined): boolean {
+  if (!path) return false
+  if (state.side === "tree") return reveal(path)
+  const row = rows().find((r) => r.path === path)
+  if (row) Object.assign(state, { cur: row.key, follow: true })
+  return !!row
+}
+
+// ── what changed ─────────────────────────────────────────────────────────────────────────
+// src/changes.ts asks git; here is what the view keeps of its answer. It is asked again when git did something, when a file
+// that shows was written or a folder's contents changed, and from time to time, for the files nobody told about.
+const STARTED = Date.now(), CHANGES_EVERY = 10_000, LISTED_EVERY = 5000
+const MARK: Record<Change["state"], { sign: string; fg: number }> = { new: { sign: "+", fg: ADDED.fg }, modified: { sign: "~", fg: C.code }, deleted: { sign: "-", fg: REMOVED.fg }, renamed: { sign: "→", fg: C.accent }, conflict: { sign: "!", fg: REMOVED.fg } }
+const git = {
+  /** The folders it was asked for, and what looks out for changes in them. */
+  roots: "", watches: [] as Watch[],
+  /** What the files are compared with. */
+  ref: SINCE || "HEAD",
+  files: new Map<string, Change>(), folders: new Map<string, number>(),
+  /** The changed files under the tree's folders, the one written last first and the deleted ones at the end. */
+  list: [] as string[],
+  /** Deleted files by the nearest folder that is still there, named from it. */
+  deleted: new Map<string, string[]>(),
+  /** Why there is nothing to list. */
+  why: "",
+  /** When it answered last, whether it is being asked, and whether to ask it once more after that. */
+  at: 0, busy: false, again: false,
+}
+const against = () => (git.ref === "HEAD" ? "uncommitted" : `since ${git.ref}`)
+const countsOf = (c: { added?: number; removed?: number }) => (c.added === undefined ? "" : `+${c.added} −${c.removed ?? 0}`)
+/** A file's name from the folder the tree starts at. */
+function inRoot(path: string): string {
+  const root = ROOTS.find((r) => isUnder(path, r))
+  return !root ? tilde(path) : ROOTS.length > 1 ? join(basename(root), relative(root, path)) : relative(root, path)
+}
+/** A folder's entries with the files that were deleted from it. */
+function withDeleted(dir: string, entries: Listing["entries"]): Listing["entries"] {
+  const gone = git.deleted.get(dir)?.filter((name) => !entries.some((e) => e.name === name))
+  if (!gone?.length) return entries
+  return [...entries, ...gone.map((name) => ({ name, dir: false }))].sort((a, b) => Number(b.dir) - Number(a.dir) || byName.compare(a.name, b.name))
+}
+
+/** Look out for changes in the folders the tree starts at now. */
+function watchGit() {
+  const roots = placeKey(ROOTS)
+  if (roots === git.roots) return
+  for (const stop of git.watches) stop()
+  Object.assign(git, { roots, ref: SINCE || "HEAD", files: new Map(), folders: new Map(), list: [], deleted: new Map(), why: "", at: 0, watches: ROOTS.map((r) => watchChanges(r, () => void readChanges())) })
+  void readChanges()
+}
+/** Something was written that git doesn't tell of. */
+function changedOnDisk() { for (const w of git.watches) w.changed() }
+
+/** What git prints; undefined when it says no. */
+const gitSays = (cwd: string, ...args: string[]) => new Promise<string | undefined>((done) => {
+  const { GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE, ...env } = process.env // as in src/changes.ts: they may name another project
+  execFile("git", args, { cwd, env: { ...env, GIT_OPTIONAL_LOCKS: "0" }, encoding: "utf8", timeout: 10_000, maxBuffer: 64 * MB }, (e, out) => done(e ? undefined : out))
+})
+/** What changed in the project around one root. In a project without a commit every file would be new, which says nothing. */
+async function changesIn(root: string, ref: string, written: boolean): Promise<Changes | NoChanges> {
+  const [now, commit] = await Promise.all([ref === "HEAD" ? changedFiles(root) : since(root, ref), ref === "HEAD" ? gitSays(root, "rev-parse", "--verify", "-q", "HEAD") : ""])
+  if (!now.git) return now
+  if (commit === undefined) return { git: false, error: "nothing is committed here yet" }
+  if (!written) return now
+  // Files git ignores, written since this view opened. since() has tracked ones too that are as in the commit: not those.
+  const timed = await since(root, ref, { after: STARTED, ignore: CFG.ignore }), more = timed.git ? [...timed.files].filter(([p]) => !now.files.has(p) && isUnder(p, root)) : []
+  const tracked = more.length ? await gitSays(root, "ls-files", "-z") : undefined
+  if (tracked === undefined) return now
+  const known = new Set(tracked.split("\0").map((p) => p.normalize("NFC")))
+  for (const [path, change] of more) if (!known.has(relative(root, path).normalize("NFC"))) now.files.set(path, { ...change, state: "new" })
+  return now
+}
+async function readChanges() {
+  if (git.busy) { git.again = true; return }
+  git.busy = true
+  const roots = [...ROOTS], ref = git.ref, all = await Promise.all(roots.map((r) => changesIn(r, ref, state.side === "changed")))
+  git.busy = false
+  const again = git.again || ref !== git.ref || placeKey(roots) !== placeKey(ROOTS)
+  git.again = false
+  if (ref === git.ref && placeKey(roots) === placeKey(ROOTS)) {
+    const why = all.some((c) => c.git) ? "" : all.map((c) => (c.git ? "" : c.error)).find(Boolean) ?? "not a git project"
+    if (why && ref !== "HEAD" && why !== "not a git project") { // a branch this project doesn't have
+      git.ref = "HEAD"
+      flash(`${why} (files.changes.since): compared with the last commit`)
+      return readChanges()
+    }
+    const files = new Map<string, Change>(), folders = new Map<string, number>(), deleted = new Map<string, string[]>()
+    all.forEach((c, i) => {
+      if (!c.git) return
+      for (const [path, change] of c.files) {
+        if (!isUnder(path, roots[i]!)) continue
+        files.set(path, change)
+        if (change.state !== "deleted" || relative(roots[i]!, path).split(sep).some(hidden)) continue
+        let dir = dirname(path)
+        while (dir !== roots[i] && !isDir(dir)) dir = dirname(dir)
+        deleted.set(dir, [...(deleted.get(dir) ?? []), relative(dir, path)])
+      }
+      for (const [path, n] of c.folders) folders.set(path, n)
+    })
+    const time = new Map([...files.keys()].map((p) => [p, stat(p)?.mtimeMs ?? 0]))
+    const list = [...files.keys()].sort((a, b) => time.get(b)! - time.get(a)! || byName.compare(a, b))
+    Object.assign(git, { files, folders, deleted, list, why, at: Date.now() })
+    if (state.doc?.diff) void readDiff(state.doc)
+    if (!state.select) app.redraw()
+  }
+  if (again) void readChanges()
+}
+
+/** M: the changed files alone, or the tree again. */
+function showChanged() {
+  if (state.side === "changed") showSide("tree")
+  else if (git.why) return flash(git.why)
+  else showSide("changed")
+  state.focus = "tree"
+}
+/** B: compare with the last commit, or with files.changes.since. */
+function nextBase() {
+  if (state.side !== "changed") return flash("B is for the list of changed files: M shows it")
+  if (!SINCE) return flash("compared with the last commit; files.changes.since in config.json names another one")
+  git.ref = git.ref === "HEAD" ? SINCE : "HEAD"
+  void readChanges()
+  flash(git.ref === "HEAD" ? "compared with the last commit" : `compared with ${SINCE}`)
+}
+
+// ── a file's diff ────────────────────────────────────────────────────────────────────────
+// It takes the file's place in the reader. The reader goes by lines (marks, jumps, what is on top); there they are the lines
+// of the diff, all hunks' together, but for Doc.jump, which stays a line of the file.
+type Diff = {
+  data: FileDiff; lines: DiffLine[]
+  /** Of each hunk, its first line, the first one that changed, and the line after its last. */
+  hunks: { from: number; first: number; to: number }[]
+  /** How many lines more there are: laying all of them out would take seconds. */
+  cut: number
+  /** What it was compared with, and its number: a diff that is read again has another one. */
+  ref: string; n: number
+}
+let diffs = 0
+/** The line of the file a line of the diff stands for; for a removed one, the line that is there now. */
+const fileLine = (diff: Diff, i: number) => (diff.lines.slice(i).find((l) => l.newLine)?.newLine ?? diff.lines.slice(0, i).findLast((l) => l.newLine)?.newLine ?? 1) - 1
+/** The other way round: that line, or the first change after it. */
+function diffLine(diff: Diff, line: number): number {
+  const same = diff.lines.findIndex((l) => l.newLine === line + 1)
+  return same >= 0 ? same : (diff.hunks.find((h) => fileLine(diff, h.first) >= line) ?? diff.hunks.at(-1))?.first ?? 0
+}
+
+/** Read the open file's diff and show it. `to` is a line of the file to go to in it. Without changes it says so, and `asked`
+ *  leaves the file as it is. */
+async function readDiff(d: Doc, to = -1, asked = false) {
+  const n = ++diffs, ref = git.ref, data = await fileDiff(d.path, { ref })
+  if (state.doc !== d || (n !== diffs && !asked)) return
+  const said = "error" in data ? data.error : ""
+  if (said && d.sig === "gone") { // that it is gone was committed meanwhile
+    Object.assign(d, { diff: undefined, say: `${basename(d.path)} was deleted.` })
+    return state.select ? undefined : app.redraw()
+  }
+  if (asked && (said || ("hunks" in data && !data.hunks.length && !data.from))) return flash(said.replace("not in a git project", "not a git project") || `${basename(d.path)}: no changes ${ref === "HEAD" ? "since the last commit" : against()}`)
+  const was = d.diff, keep = was && d.mark >= 0 ? fileLine(was, d.mark) : -1
+  if (was && was.ref === ref && to < 0 && JSON.stringify(was.data) === JSON.stringify(data)) return
+  const lines: DiffLine[] = [], hunks: Diff["hunks"] = [], every = "hunks" in data ? data.hunks : []
+  let room = LARGE * MB // characters, and 100 for each line
+  for (const h of every) {
+    const from = lines.length
+    for (const l of h.lines) if ((room -= l.text.length + 100) >= 0) lines.push(l)
+    const first = lines.findIndex((l, i) => i >= from && l.kind !== "context")
+    if (lines.length > from) hunks.push({ from, first: first < 0 ? from : first, to: lines.length })
+  }
+  d.diff = { data, lines, hunks, cut: every.reduce((n, h) => n + h.lines.length, 0) - lines.length, ref, n }
+  d.mark = keep < 0 ? -1 : diffLine(d.diff, keep)
+  d.jump = to
+  if (!was) Object.assign(d, { offset: 0, mark: -1, step: 0 })
+  if (!state.select) app.redraw()
+}
+/** Whether a file is shown only as what was removed. */
+const isGone = (d: Doc) => d.sig === "gone" && git.files.get(d.path)?.state === "deleted"
+
+/** D: the open file's diff, near the place you were reading, or from there the file again. */
+function diffKey() {
+  const d = state.doc
+  if (!d) return flash("no file is open")
+  if (state.narrow) state.focus = "reader"
+  if (!d.diff) {
+    const line = sourceLines(d) && laid.path === d.path && (d.mark >= 0 || Math.min(d.offset, maxTop()) > 0) ? lineInView(d) : -1
+    beforeDiff = { doc: d, offset: d.offset, mark: d.mark }
+    return void readDiff(d, line, true)
+  }
+  if (isGone(d)) return flash(`${basename(d.path)} was deleted: this is all there is of it`)
+  leaveDiff(d)
+}
+/** Where the file was when its diff took its place. */
+let beforeDiff: { doc: Doc; offset: number; mark: number } | undefined
+/** Show the file again: at the line the diff was at, or where it was when the diff wasn't moved. */
+function leaveDiff(d: Doc) {
+  const line = d.mark >= 0 || Math.min(d.offset, maxTop()) > 0 ? fileLine(d.diff!, lineInView(d)) : -1, was = beforeDiff?.doc === d ? beforeDiff : undefined
+  diffs++
+  Object.assign(d, { diff: undefined, mark: was?.mark ?? -1, offset: was?.offset ?? 0 })
+  if (line >= 0 && sourceLines(d)) d.jump = line
+}
+/** The line that was gone to, when it is on the screen; else the one on top. */
+function lineInView(d: Doc): number {
+  const top = Math.min(d.offset, maxTop()), marked = d.mark >= 0 ? rowOf(d.mark) : -1
+  return marked >= top && marked < top + Math.max(1, state.body.rows) ? d.mark : lineOfRow(top)
+}
+
+/** The rows of a diff: the old and the new line number, a sign, and the line, with the words that changed standing out. */
+function diffRows(d: Doc, w: number, look: (fg: number, bg?: number, bold?: boolean) => number, at: number[]): Line[] {
+  const { data, lines, hunks, cut, ref } = d.diff!, note = (t: string): Line => [{ text: truncate(t, w), style: look(C.faint), src: "" } as Span], out: Line[] = []
+  if ("binary" in data) return [note(`${basename(d.path)} is binary, so there are no lines to compare.`)]
+  if ("error" in data) return [note(data.error)]
+  if (data.from) out.push(note(`renamed from ${inRoot(data.from)}`), [])
+  if (!lines.length && !cut) out.push(note(data.from ? "The text is the same." : `No changes ${ref === "HEAD" ? "since the last commit" : `since ${ref}`}.`))
+  const digits = String(lines.reduce((n, l) => Math.max(n, l.oldLine ?? 0, l.newLine ?? 0), 0)).length, room = Math.max(1, w - 2 * digits - 4)
+  let n = 0
+  for (const h of hunks) {
+    const mine = lines.slice(h.from, h.to), side = mine.some((l) => l.newLine) ? "newLine" as const : "oldLine" as const, all = mine.flatMap((l) => l[side] ?? [])
+    const place = `── ${all.length > 1 ? `lines ${all[0]}–${all.at(-1)}` : `line ${all[0]}`} `
+    out.push([{ text: place + "─".repeat(Math.max(0, w - widthOf(place))), style: look(C.faint), src: "" } as Span])
+    for (const l of mine) {
+      at[n++] = out.length
+      const c = l.kind === "add" ? ADDED : l.kind === "remove" ? REMOVED : undefined, plain = look(c?.fg ?? C.text, c?.row), strong = look(0xffffff, c?.word, true)
+      const text = shown(l.text), src = kept(l.text), pieces: Span[] = []
+      let from = 0
+      for (const s of l.spans ?? []) { // offsets in the line as it is; a tab is drawn as two columns
+        const a = kept(l.text.slice(0, s.start)).length, b = kept(l.text.slice(0, s.end)).length
+        pieces.push({ text: text.slice(from, a), src: src.slice(from, a), style: plain }, { text: text.slice(a, b), src: src.slice(a, b), style: strong })
+        from = b
+      }
+      pieces.push({ text: text.slice(from), src: src.slice(from), style: plain })
+      const number = (i: number | undefined) => String(i ?? "").padStart(digits), sign = c === ADDED ? "+" : c ? "-" : " "
+      const gutter = { text: `${number(l.oldLine)} ${number(l.newLine)} ${sign} `, style: look(c?.fg ?? C.faint, c?.row) }
+      for (const row of cutRows(pieces, room, gutter, { ...gutter, text: " ".repeat(2 * digits + 4) }, plain)) {
+        const used = row.reduce((n, s) => n + widthOf(s.text), 0)
+        out.push(c && used < w ? [...row, { text: " ".repeat(w - used), style: plain, src: "" } as Span] : row)
+      }
+    }
+  }
+  if (cut) out.push(note(`… ${cut.toLocaleString("en-US")} more lines aren't shown`))
+  return out
 }
 
 /** Expand the folders from a root down to `dir`, which is in it, and `dir` too. */
@@ -208,6 +473,7 @@ function setRoot(to: string, on = to) {
   Object.assign(state, { cur: keyOf(0, on), follow: true })
   notePlace()
   watchRoots()
+  watchGit()
   if (server) void previewServer()
 }
 
@@ -226,9 +492,9 @@ function goHome(root: string) {
   if (inside) openTo(0, dirname(root))
 }
 
-/** The keys for what the tree starts at and how much of it is open. They show the tree, also from the newest files. */
+/** The keys for what the tree starts at and how much of it is open. They show the tree, also from another list. */
 function treeKey(ch: string) {
-  if (state.recent) showRecent(false)
+  if (state.side !== "tree") showSide("tree")
   const r = selected(), at = r ? splitKey(r.key).root : 0, root = ROOTS[at]!
   Object.assign(state, { focus: "tree", filter: "", follow: true })
   if (ch === "-") goUp(root)
@@ -242,6 +508,396 @@ function treeKey(ch: string) {
     state.cur = keyOf(at, root)
   } else if (!state.doc) flash("no file is open")
   else if (!reveal(state.doc.path)) flash(`${basename(state.doc.path)} isn't in this tree`)
+}
+
+// ── finding ──────────────────────────────────────────────────────────────────────────────
+// src/search.ts does it, in a thread of its own: a regular expression may run without end, and only a thread can be stopped.
+type Query = { q: string; word: boolean; regex: boolean }
+type Job = { text?: string; roots?: string[]; query: string; opts: Record<string, unknown> }
+/** `hits`: three numbers for each match in a text, its line and where it starts and ends there. */
+type Answer = { hits?: Int32Array; items?: SearchItem[]; error?: string; done?: boolean }
+const PATIENCE = 2000 // ms without a word from a search after which its pattern is taken for one that never ends
+const SEARCHER = `const { parentPort, workerData } = require("node:worker_threads")
+import(workerData).then(({ findInText, searchFiles }) => parentPort.on("message", async ({ text, roots, query, opts }) => {
+  parentPort.postMessage({}) // it runs: from here on the time counts
+  if (text !== undefined) {
+    const found = findInText(text, query, opts)
+    if ("error" in found) return parentPort.postMessage({ error: "bad pattern: " + found.error, done: true })
+    const hits = new Int32Array(found.length * 3)
+    for (let i = 0; i < found.length; i++) { hits[i * 3] = found[i].line; hits[i * 3 + 1] = found[i].start; hits[i * 3 + 2] = found[i].end }
+    return parentPort.postMessage({ hits, done: true }, [hits.buffer])
+  }
+  let items = []
+  const tell = (done) => { parentPort.postMessage({ items, done }); items = [] }
+  const beat = setInterval(tell, 100, false)
+  for await (const m of searchFiles(roots, query, opts)) items.push(m)
+  clearInterval(beat)
+  tell(true)
+}))`
+/** Runs one search at a time: the next one ends it. */
+function searcher(got: (a: Answer) => void) {
+  let worker: Worker | undefined, timer: NodeJS.Timeout | undefined, busy = false
+  const stop = () => {
+    clearTimeout(timer)
+    if (busy) { void worker?.terminate(); worker = undefined }
+    busy = false
+  }
+  const fail = (error: string) => { busy = true; stop(); got({ error, done: true }) }
+  const wait = (ms: number) => { clearTimeout(timer); timer = setTimeout(fail, ms, "this pattern takes too long: stopped") }
+  return {
+    stop,
+    ask(job: Job) {
+      stop()
+      if (!worker) {
+        const w = worker = new Worker(SEARCHER, { eval: true, workerData: new URL("../search.ts", import.meta.url).href, stdout: true, stderr: true })
+        w.unref()
+        w.on("message", (a: Answer) => {
+          if (worker !== w || !busy) return
+          if (a.done) { clearTimeout(timer); busy = false } else wait(PATIENCE)
+          got(a)
+        })
+        w.on("error", (e) => { if (worker === w) fail(`the search failed (${(e as Error).message})`) })
+      }
+      busy = true
+      wait(10_000) // the thread has to start first
+      worker.postMessage(job)
+    },
+  }
+}
+
+const NO_HITS = new Int32Array(0), MOST_HITS = 1_000_000
+/** The search in the open page. It is live while it has a page: its matches are marked, and n and p go between them. */
+const find = {
+  doc: undefined as Doc | undefined, q: "", word: false, regex: false,
+  /** Which text was searched, and its lines. */
+  sig: "", lines: [] as string[],
+  hits: NO_HITS, cur: -1, busy: false, error: "",
+  /** The match to begin with is the first one from here on. */
+  near: { line: 0, column: 0 },
+  /** The page has yet to scroll to the current match. */
+  go: false,
+  /** It is of a match in the list of results: that one's line shows also before the page is searched. */
+  listed: false,
+}
+const hitCount = () => find.hits.length / 3
+const hit = (i: number) => ({ line: find.hits[i * 3]!, start: find.hits[i * 3 + 1]!, end: find.hits[i * 3 + 2]! })
+/** The first match at a place or after it; as many as there are when there is none. */
+function hitFrom(line: number, column = 0): number {
+  let lo = 0, hi = hitCount()
+  while (lo < hi) { const mid = (lo + hi) >> 1, h = hit(mid); if (h.line < line || (h.line === line && h.start < column)) lo = mid + 1; else hi = mid }
+  return lo
+}
+/** The text whose lines the page's rows go by: the file's, but a web page's own when it is shown as text, and a diff's. */
+const searched = (d: Doc) => (d.diff ? d.diff.lines.map((l) => l.text).join("\n") : d.kind === "html" && !d.raw ? d.body : d.source)
+const searchedSig = (d: Doc) => [d.version, d.diff?.n, d.kind === "html" && d.raw].join()
+
+const pageSearch = searcher((a) => {
+  if (!a.done) return
+  Object.assign(find, { busy: false, error: a.error ?? "", hits: a.hits ?? NO_HITS })
+  const at = hitFrom(find.near.line, find.near.column)
+  find.cur = !hitCount() ? -1 : at < hitCount() ? at : 0
+  if (find.go) showHit()
+  if (!state.select) app.redraw()
+})
+/** Search a page, or the text in the editor, from a place in it on. */
+function findIn(d: Doc, { q, word, regex }: Query, near: { line: number; column: number }, go = true, listed = false) {
+  const sig = searchedSig(d)
+  if (!state.edit && find.doc === d && find.sig === sig && !find.busy && hitCount() && find.q === q && find.word === word && find.regex === regex) { // these matches are here already
+    const at = hitFrom(near.line, near.column)
+    return void Object.assign(find, { near, go, listed, cur: at < hitCount() ? at : 0 })
+  }
+  if (state.edit || find.doc !== d || find.sig !== sig) {
+    // The editor's text without what it doesn't count as text: a byte order mark, and the \r of its line ends.
+    const text = state.edit ? state.edit.ed.text().replace(/^\ufeff/, "").replace(/\r\n/g, "\n").replace(/\r/g, " ") : searched(d)
+    Object.assign(find, { lines: text.split("\n"), hits: NO_HITS, cur: -1 })
+  }
+  Object.assign(find, { doc: d, sig, q, word, regex, near, go, listed, error: "", busy: q !== "", ...(listed ? { cur: -1 } : {}) })
+  if (q) pageSearch.ask({ text: find.lines.join("\n"), query: q, opts: { word, regex, limit: MOST_HITS } })
+  else { pageSearch.stop(); Object.assign(find, { hits: NO_HITS, cur: -1 }) }
+}
+function endFind() {
+  pageSearch.stop()
+  Object.assign(find, { doc: undefined, lines: [], hits: NO_HITS, cur: -1, busy: false, error: "", go: false, listed: false })
+}
+/** Go to the current match: the page does with the next frame, the editor at once. */
+function showHit() {
+  if (!state.edit) { find.go = true; return }
+  const h = hit(find.cur)
+  if (find.cur >= 0) state.edit.ed.select(h.line, h.start, h.end)
+  find.go = false
+}
+function stepFind(n: number) {
+  if (find.busy) return
+  if (!hitCount()) return flash(find.error || `no match for "${find.q}"`)
+  find.cur = (find.cur + n + hitCount()) % hitCount()
+  if (state.narrow) state.focus = "reader"
+  showHit()
+}
+/** What there is to say of it: "3 of 17". */
+const findSays = () => find.error || (!find.q ? "" : find.busy ? "searching…" : !hitCount() ? "no match" : `${find.cur + 1} of ${hitCount().toLocaleString("en-US")}${hitCount() >= MOST_HITS ? "+" : ""}`)
+
+// Where a match is in the page as it is laid out. A line's rows are known by laid.at; the text in them is compared with the
+// source: as it is in code and plain text, and in a rendered page as far as it is there as written.
+type Cells = { row: number; from: number; to: number }
+/** The rows from one known line up to the next one, their text, and where in it each row begins. */
+type Region = { first: number; from: number; to: number; text: string; rows: { row: number; at: number }[]; cells: Map<number, Cells[]> }
+let placed = { laid: undefined as unknown, hits: NO_HITS, known: [] as { line: number; row: number }[], regions: new Map<number, Region>() }
+const isRendered = (d: Doc) => !d.diff && !d.raw && !large(d) && (d.kind === "markdown" || d.kind === "html")
+
+/** The lines that start a row of their own, in order. */
+function knownRows(d: Doc) {
+  if (placed.laid === laid && placed.hits === find.hits) return placed.known
+  const known: typeof placed.known = [], add = (row: number, line: number) => { if (known.at(-1)?.row !== row) known.push({ line, row }) }
+  // The frontmatter's first lines are drawn as they are, without the empty ones, and then a row for all the others.
+  if (isRendered(d) && laid.at.length && d.skip) find.lines.slice(1, d.skip - 1).forEach((l, i, all) => { if (l.trim()) add(Math.min(FRONT, all.slice(0, i).filter((l) => l.trim()).length), i + 1) })
+  laid.at.forEach(add)
+  if (!known.length) known.push({ line: 0, row: 0 })
+  placed = { laid, hits: find.hits, known, regions: new Map() }
+  return known
+}
+/** Which of the known lines is the last one with `value` or less, by its line or by its row. */
+function lastKnown(known: typeof placed.known, by: "line" | "row", value: number): number {
+  let lo = 0, hi = known.length - 1
+  while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (known[mid]![by] <= value) lo = mid; else hi = mid - 1 }
+  return lo
+}
+/** A row's own text, without what is only drawn there, and what the source has between it and the row above. */
+function rowText(line: Line): { join: string; text: string } {
+  let join = "\n", text = ""
+  for (const s of line as Span[]) {
+    if (s.join !== undefined) { join = s.join; text = "" }
+    text += s.src ?? s.text
+  }
+  return { join, text }
+}
+/** The columns of a part of that text. */
+function columnsOf(line: Line, a: number, b: number): { from: number; to: number } | undefined {
+  const all = line as Span[], begin = Math.max(0, all.findLastIndex((s) => s.join !== undefined))
+  let col = all.slice(0, begin).reduce((n, s) => n + widthOf(s.text), 0), at = 0, from = -1, to = -1
+  for (const s of all.slice(begin)) {
+    const own = s.src === "" ? 0 : 1 // text that isn't the page's takes columns only
+    for (let i = 0; i < s.text.length;) {
+      const c = clusterAt(s.text, i), end = clusterEnd(c)
+      if (own && at + end > a && at + i < b) { if (from < 0) from = col; to = col + Math.max(1, clusterWidth(c)) - 1 }
+      col += clusterWidth(c)
+      i = end
+    }
+    at += own * s.text.length
+  }
+  return from < 0 ? undefined : { from, to }
+}
+function regionAt(d: Doc, i: number): Region {
+  const known = knownRows(d), old = placed.regions.get(i)
+  if (old) return old
+  const first = known[i]!.row, end = known[i + 1]?.row ?? laid.lines.length, rows: Region["rows"] = [], texts: string[] = []
+  let length = 0
+  for (let row = first; row < end; row++) {
+    const { join, text } = rowText(laid.lines[row]!)
+    if (!text) continue
+    const between = rows.length ? join : ""
+    rows.push({ row, at: length + between.length })
+    texts.push(between, text)
+    length += between.length + text.length
+  }
+  const r: Region = { first, from: i ? known[i]!.line : 0, to: known[i + 1]?.line ?? find.lines.length, text: texts.join(""), rows, cells: new Map() }
+  placed.regions.set(i, r)
+  if (isRendered(d)) placeRendered(r)
+  return r
+}
+/** The cells a part of a region's text is in, a piece for each row. */
+function cellsAt(r: Region, a: number, b: number): Cells[] {
+  const out: Cells[] = []
+  let lo = 0, hi = r.rows.length - 1
+  while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (r.rows[mid]!.at <= a) lo = mid; else hi = mid - 1 }
+  for (let i = lo; i < r.rows.length && r.rows[i]!.at < b; i++) {
+    const { row, at } = r.rows[i]!, c = columnsOf(laid.lines[row]!, a - at, b - at)
+    if (c) out.push({ row, ...c })
+  }
+  return out
+}
+/** Find all of a region's matches in what is drawn of it: the third "plan" of the source is the third one there. One that
+ *  isn't there as written, as with a mark inside it, takes the whole row it must be about at. */
+function placeRendered(r: Region) {
+  const source = find.lines.slice(r.from, r.to).join("\n"), starts: number[] = [], next = new Map<string, { s: number; r: number }>()
+  for (let l = r.from, at = 0; l < r.to; l++) { starts.push(at); at += find.lines[l]!.length + 1 }
+  for (let i = hitFrom(r.from); i < hitCount() && hit(i).line < r.to; i++) {
+    const h = hit(i), want = find.lines[h.line]!.slice(h.start, h.end), p = starts[h.line - r.from]! + h.start, from = next.get(want) ?? { s: 0, r: 0 }
+    let s = source.indexOf(want, from.s), at = from.r < 0 ? -1 : r.text.indexOf(want, from.r)
+    while (s >= 0 && s < p) { s = source.indexOf(want, s + 1); if (at >= 0) at = r.text.indexOf(want, at + 1) }
+    next.set(want, { s: p + 1, r: at < 0 ? -1 : at + 1 })
+    const about = r.rows[Math.min(r.rows.length - 1, Math.floor((p / Math.max(1, source.length)) * r.rows.length))]
+    r.cells.set(i, at >= 0 ? cellsAt(r, at, at + want.length) : [{ row: about?.row ?? r.first, from: 0, to: Infinity }])
+  }
+}
+/** Where a match is drawn. */
+function cellsOf(d: Doc, i: number): Cells[] {
+  const h = hit(i), r = regionAt(d, lastKnown(knownRows(d), "line", h.line)), old = r.cells.get(i)
+  if (old) return old
+  const line = find.lines[h.line]!, tabs = line.includes("\t") // drawn as two columns
+  const a = tabs ? kept(line.slice(0, h.start)).length : h.start, b = tabs ? kept(line.slice(0, h.end)).length : h.end
+  const cells = cellsAt(r, a, b), all = cells.length ? cells : [{ row: r.rows[0]?.row ?? r.first, from: 0, to: Infinity }]
+  r.cells.set(i, all)
+  return all
+}
+
+/** Scroll to the match that was gone to: it stands a third from the top. */
+function landFind(d: Doc) {
+  if (find.doc !== d || !find.go || (find.busy && !find.listed)) return
+  if (!find.busy) find.go = false
+  const line = find.cur >= 0 ? hit(find.cur).line : find.listed ? find.near.line : -1
+  if (line < 0 || said(d)) return
+  const row = find.cur >= 0 ? cellsOf(d, find.cur)[0]!.row : rowOf(line)
+  Object.assign(d, { mark: line, offset: clamp(row - Math.floor(state.body.rows / 3), 0, maxTop()) })
+}
+function drawHits(frame: Frame, d: Doc, area: Rect, top: number, s: Style) {
+  if (find.doc !== d || !hitCount()) return
+  const known = knownRows(d), last = known[lastKnown(known, "row", top + area.rows - 1) + 1]?.line ?? Infinity
+  const mark = (i: number, style: number) => { for (const c of cellsOf(d, i)) if (!spotOf(laid.lines[c.row])) restyle(frame, area, c.row - top, c.from, c.to, style) }
+  const at = lastKnown(known, "row", top)
+  for (let i = hitFrom(at ? known[at]!.line : 0); i < hitCount() && hit(i).line < last; i++) if (i !== find.cur) mark(i, s(C.text, 0x54461a))
+  if (find.cur >= 0) mark(find.cur, s(C.bg, C.code, { bold: true }))
+}
+
+// ── the prompt ──
+/** The line in the footer that takes what to look for, in the page or in the project. It takes every key while it is open. */
+const prompt = {
+  on: "" as "" | "page" | "project", value: "", cursor: 0, word: false, regex: false,
+  /** The value is the one from before: the first letter takes its place. */
+  old: false,
+  timer: undefined as NodeJS.Timeout | undefined,
+}
+const editing = createTextEditing()
+function openPrompt(on: "page" | "project") {
+  const d = state.doc
+  if (on === "page") {
+    if (!d) return flash("no file is open")
+    if (said(d)) return flash("this file isn't shown, so there is nothing to search")
+    if (isPicture(d)) return flash("a picture has no text to search")
+    const top = Math.min(d.offset, maxTop()), live = find.doc === d && find.q
+    if (!live) find.near = { line: state.edit ? state.edit.ed.line - 1 : laid.path === d.path && top > 0 ? lineOfRow(top) : 0, column: 0 }
+    else if (find.cur >= 0) { const h = hit(find.cur); find.near = { line: h.line, column: h.start } }
+    if (live || state.edit) Object.assign(prompt, { value: find.q, word: find.word, regex: find.regex })
+    else Object.assign(prompt, { value: "", word: false, regex: false })
+    state.focus = "reader"
+  } else {
+    if (state.side !== "results") showSide("results")
+    Object.assign(prompt, { value: results.q, word: results.word, regex: results.regex })
+    state.focus = "tree"
+  }
+  Object.assign(prompt, { on, cursor: prompt.value.length, old: prompt.value !== "" })
+  Object.assign(state, { typing: false, flash: "", ...(on === "project" ? { filter: "" } : {}) })
+}
+/** Close it. What it found stays, but not without a query. */
+function closePrompt() {
+  if (prompt.timer) runPrompt()
+  const was = prompt.on
+  prompt.on = ""
+  if (was === "page" && !find.q) endFind()
+}
+/** Search for what it says now. */
+function runPrompt() {
+  clearTimeout(prompt.timer)
+  prompt.timer = undefined
+  const query = { q: prompt.value, word: prompt.word, regex: prompt.regex }
+  if (prompt.on === "project") findInProject(query)
+  else if (state.doc) findIn(state.doc, query, find.near)
+}
+function promptKey(key: Key, ch: string): boolean {
+  const is = (k: string) => matchesShortcut(key, k), page = prompt.on === "page"
+  const run = () => { clearTimeout(prompt.timer); prompt.timer = setTimeout(() => { runPrompt(); app.redraw() }, page ? 80 : 200) }
+  const step1 = (n: number) => { if (prompt.timer) runPrompt(); else if (page) stepFind(n); else step(n) }
+  if (is("ctrl+c")) return false
+  if (is("escape")) {
+    clearTimeout(prompt.timer)
+    Object.assign(prompt, { on: "", timer: undefined })
+    if (page) endFind()
+    else showSide("tree")
+  } else if (is("enter")) {
+    if (page) step1(1)
+    else if (prompt.timer) runPrompt()
+    else if (selected()) { prompt.on = ""; activate(selected(), "enter") }
+  } else if (key.name === "newline") { if (page) step1(-1) } // shift+enter
+  else if (is("up")) step1(-1)
+  else if (is("down")) step1(1)
+  else if (is("tab")) closePrompt()
+  else if (is("alt+w") || is("alt+r")) {
+    if (is("alt+w")) prompt.word = !prompt.word
+    else prompt.regex = !prompt.regex
+    prompt.old = false
+    if (prompt.value) run()
+  } else {
+    if (prompt.old && (ch || key.name === "paste" || is("backspace"))) Object.assign(prompt, { value: "", cursor: 0 })
+    const to = editing.edit(prompt, key.name === "paste" ? { ...key, text: key.text.replace(/\s*[\r\n][^]*$/, "") } : key) // its first line
+    if (!to) return false
+    const changed = to.value !== prompt.value || prompt.old
+    Object.assign(prompt, { value: to.value, cursor: to.cursor, old: false })
+    if (changed) run()
+  }
+  return true
+}
+/** The prompt in the footer's place, with its keys as far as they fit, and what was found at the right. */
+function drawPrompt(frame: Frame, y: number, w: number, s: Style) {
+  const page = prompt.on === "page", says = page ? findSays() : resultsSay(), bad = page ? find.error : results.error
+  const flags = [prompt.word ? "whole word" : "", prompt.regex ? "regular expression" : ""].filter(Boolean).join(", ")
+  const lead = `${page ? "find" : `find in ${pathTail(ROOTS.map(tilde).join(" + "), Math.max(8, w >> 2))}`}${flags ? ` (${flags})` : ""}: `
+  let x = text(frame, 1, y, lead, s(C.accent, C.bg, { bold: true }))
+  const room = Math.max(4, w - x - widthOf(says) - 4), before = nameTail(prompt.value.slice(0, prompt.cursor), room), look = s(C.text, C.bg, { inverse: prompt.old })
+  x = text(frame, x, y, before, look)
+  x = text(frame, x, y, "▏", s(C.accent))
+  x = text(frame, x, y, truncate(prompt.value.slice(prompt.cursor), Math.max(0, w - x - widthOf(says) - 3)), look)
+  const keys = page ? ["⏎ next", "⇧⏎ previous", "esc ends", "⇥ to the page", "alt+w whole word", "alt+r regular expression"] : ["↑↓ move", "⏎ go there", "esc tree", "⇥ to the list", "alt+w whole word", "alt+r regular expression"]
+  while (keys.length && x + 3 + widthOf(keys.join(" · ")) > w - widthOf(says) - 3) keys.pop()
+  text(frame, x + 3, y, keys.join(" · "), s(C.faint))
+  if (says) text(frame, Math.max(1, w - widthOf(says) - 1), y, truncate(says, w - 2), s(bad ? REMOVED.fg : C.accent, C.bg, { bold: true }))
+}
+
+// ── the project ──
+const PER_FILE = 50, MOST = 2000
+/** The last search across the project: it stays until the next one. */
+const results = { q: "", word: false, regex: false, items: [] as FileMatch[], groups: [] as FileGroup[], busy: false, cut: false, error: "" }
+const matchKey = (m: FileMatch) => `${m.path}\0${m.line}:${m.column}`
+const projectSearch = searcher((a) => {
+  const first = !results.items.length
+  for (const m of a.items ?? []) {
+    if ("error" in m) results.error = `bad pattern: ${m.error}`
+    else if ("truncated" in m) results.cut = true
+    else results.items.push(m)
+  }
+  if (a.error) results.error = a.error
+  if (a.done) results.busy = false
+  if (!a.items?.length && !a.done) return
+  results.groups = groupByFile(results.items)
+  if (first && results.items[0]) {
+    state.curs.results = matchKey(results.items[0])
+    if (state.side === "results") Object.assign(state, { cur: state.curs.results, follow: true })
+  }
+  if (state.side === "results" && !state.select) app.redraw()
+})
+/** Search the files the tree shows. */
+function findInProject(query: Query) {
+  Object.assign(results, query, { items: [], groups: [], busy: query.q !== "", cut: false, error: "" })
+  Object.assign(state, { idx: 0, treeTop: 0 })
+  if (query.q) projectSearch.ask({ roots: ROOTS, query: query.q, opts: { word: query.word, regex: query.regex, ignore: CFG.ignore, maxSize: MAX, limit: MOST, perFile: PER_FILE } })
+  else projectSearch.stop()
+}
+function resultsSay(): string {
+  const n = results.items.length, m = results.groups.length
+  const found = `${results.cut && n >= MOST ? "first " : ""}${n.toLocaleString("en-US")} match${n === 1 ? "" : "es"} in ${m} file${m === 1 ? "" : "s"}`
+  return results.error || (!results.q ? "" : results.busy ? `searching…${n ? ` ${found}` : ""}` : n ? found : "no match")
+}
+/** R: the results again, or the tree. */
+function showResults() {
+  if (!results.q) return flash("nothing was searched for yet: S does")
+  showSide(state.side === "results" ? "tree" : "results")
+  state.focus = "tree"
+}
+/** Show a row of the results in the open file, which is its own: the match, or the file's first one. */
+function showMatch(r: Row) {
+  const d = state.doc, m = r.match ?? results.groups.find((g) => g.path === r.path)?.matches[0]
+  if (!d || !m || d.path !== r.path || said(d)) return
+  if (d.kind === "html") d.raw = true // a match counts the lines of the source
+  d.diff = undefined
+  findIn(d, results, { line: m.line, column: m.column }, true, true)
 }
 
 // ── places ───────────────────────────────────────────────────────────────────────────────
@@ -286,7 +942,7 @@ const placeName = (roots: string[]) => (roots.length > 1 ? `${roots.length} fold
 function goTo(to: string[], file?: string) {
   const roots = to.filter(isDir), was = roots.length === to.length ? left.get(placeKey(to)) : undefined
   if (!roots.length) return flash(`${tilde(to[0]!)} isn't there any more`)
-  if (state.recent) showRecent(false)
+  if (state.side !== "tree") showSide("tree")
   leavePlace()
   ROOTS.splice(0, ROOTS.length, ...roots)
   expanded.clear()
@@ -301,6 +957,7 @@ function goTo(to: string[], file?: string) {
   }
   notePlace()
   watchRoots()
+  watchGit()
   if (server) void previewServer()
 }
 
@@ -345,7 +1002,11 @@ type Doc = {
   passed?: boolean
   /** Why the file isn't shown, in one line. */
   say: string
+  /** Shown in place of the file. */
+  diff?: Diff
 }
+/** Why nothing is shown, in one line: a diff shows also of a file that can't be. */
+const said = (d: Doc) => (d.diff ? "" : d.say)
 
 /** What a file is, by its name. */
 function kindByName(path: string): Doc["kind"] {
@@ -362,7 +1023,11 @@ function openFile(path: string, remember = true): Doc {
   if (was && remember && !was.passed) state.back = [...state.back.slice(-99), { path: was.path, raw: was.raw, offset: was.offset }]
   const kind = kindByName(path), d: Doc = { path, kind, own: kind, raw: false, offset: 0, sig: "", version: 0, at: 0, size: 0, seen: false, source: "", front: [], body: "", count: 0, skip: 0, jump: -1, step: 0, mark: -1, say: "" }
   load(d)
-  return state.doc = d
+  state.doc = d
+  // Of a deleted file there is only its diff. In the list of changed files the next one shows as the one before did.
+  if (isGone(d)) d.say = `${basename(path)} was deleted.`
+  if (isGone(d) || (was?.diff && state.side === "changed" && git.files.has(path))) void readDiff(d)
+  return d
 }
 
 /** Backspace: the file that was open before this one, where it was left. */
@@ -387,29 +1052,33 @@ function showRested() {
   clearTimeout(resting)
   resting = undefined
   const r = selected(), last = state.back.at(-1)
-  if (!r || r.dir || r.path === state.doc?.path || state.focus !== "tree" || state.narrow || state.edit) return
-  if (state.doc?.passed && last?.path === r.path) { // on the file this walk through the list began at: as it was left
+  if (!r || r.dir || state.focus !== "tree" || state.narrow || state.edit) return
+  if (r.path === state.doc?.path) {} // it shows
+  else if (state.doc?.passed && last?.path === r.path) { // on the file this walk through the list began at: as it was left
     state.back.pop()
     Object.assign(openFile(r.path, false), { raw: last.raw, offset: last.offset })
   } else openFile(r.path).passed = true
+  if (state.side === "results") showMatch(r)
 }
 
 /** J and K: the next or previous file in the list's order, from the open one, or in the list from the cursor. */
 function stepFile(n: 1 | -1) {
-  const all = rows(), files = all.filter((r) => !r.dir), d = state.doc
+  const stop = (r: Row) => !r.dir && !r.match, all = rows(), files = all.filter(stop), d = state.doc
   let at = cursor(all)
+  if (all[at]?.match) at = all.findIndex((r) => r.path === all[at]!.path) // the row of its file
   if (state.focus === "reader" && d && all[at]?.path !== d.path) {
     // In a folder that is closed, the file is where that folder is.
     const row = all.findIndex((r) => r.path === d.path), i = row >= 0 ? row : all.findLastIndex((r) => r.dir && isUnder(d.path, r.path))
     if (i >= 0) at = i
   }
-  const to = n > 0 ? all.findIndex((r, i) => i > at && !r.dir) : all.findLastIndex((r, i) => i < at && !r.dir)
-  if (to < 0) return flash(`no file ${n > 0 ? "after" : "before"} this one${state.filter ? ` matches "${state.filter}"` : state.recent ? "" : " in the open folders"}`)
+  const to = n > 0 ? all.findIndex((r, i) => i > at && stop(r)) : all.findLastIndex((r, i) => i < at && stop(r))
+  if (to < 0) return flash(`no file ${n > 0 ? "after" : "before"} this one${state.filter ? ` matches "${state.filter}"` : state.side !== "tree" ? "" : " in the open folders"}`)
   const r = all[to]!, go = () => {
     openFile(r.path)
     Object.assign(state, { cur: r.key, follow: true })
     if (state.narrow) state.focus = "reader"
-    say(`${files.indexOf(r) + 1} of ${files.length} · ${r.name}`)
+    if (state.side === "results") showMatch(r)
+    say(`${files.indexOf(r) + 1} of ${files.length} · ${basename(r.path)}`)
   }
   if (r.path === state.edit?.doc.path) go() // the file that is being edited
   else leave(go)
@@ -418,9 +1087,7 @@ function stepFile(n: 1 | -1) {
 /** Go to the reader, with the left pane's cursor on the open file. */
 function showOpen() {
   state.focus = "reader"
-  if (!state.doc) return
-  if (!state.recent) reveal(state.doc.path)
-  else if (newest.files.some((f) => f.path === state.doc!.path)) { state.cur = state.doc.path; state.follow = true }
+  pointAt(state.doc?.path)
 }
 
 // ── following ────────────────────────────────────────────────────────────────────────────
@@ -460,6 +1127,7 @@ function showsWell(f: RecentFile): boolean {
 
 /** A file was written: show it, unless the page is in use. The open one is only read again, and so is a picture in it. */
 function written(f: RecentFile) {
+  changedOnDisk()
   if (f.path === state.doc?.path) { if (!state.select) reload(state.doc) }
   else if (state.doc && inline.doc === state.doc && !state.doc.raw && inline.facts.has(f.path)) checkFacts()
   else { following.next = f.path; showNext() }
@@ -468,7 +1136,7 @@ function written(f: RecentFile) {
 /** Whether someone is at work on what shows now, so that nothing may take its place. */
 function inUse(): boolean {
   const now = Date.now(), d = state.doc
-  return !!state.edit || !!state.sel || !!state.drag || state.select || !!state.list || state.help || state.typing || now - following.key < QUIET
+  return !!state.edit || !!state.sel || !!state.drag || state.select || !!state.list || state.help || state.typing || !!prompt.on || !!find.doc || state.side === "results" || !!d?.diff || now - following.key < QUIET
     || (!!d && now - following.byHand < READING && Math.min(d.offset, maxTop()) > 0)
 }
 /** Open the file that waits, once nothing speaks against it. */
@@ -486,7 +1154,8 @@ function openNext(byHand = false) {
   if (!byHand) following.byHand = 0
   Object.assign(state, { filter: "", typing: false })
   if (state.narrow || byHand) state.focus = "reader"
-  if (state.recent) { // on top of the newest files, without reading them all again
+  if (state.side === "changed") return void pointAt(path)
+  if (state.side === "recent") { // on top of the newest files, without reading them all again
     const st = stat(path)
     if (st && (IMAGE.has(extname(path).toLowerCase()) || kindByName(path) === "markdown" || kindByName(path) === "html")) newest.files = [{ path, mtimeMs: st.mtimeMs, size: st.size }, ...newest.files.filter((f) => f.path !== path)]
     if (newest.files.some((f) => f.path === path)) Object.assign(state, { cur: path, follow: true })
@@ -511,7 +1180,10 @@ function followKey() {
 function reload(d: Doc) {
   const atEnd = following.on && laid.path === d.path && maxTop() > 0 && d.offset === maxTop(), version = d.version
   load(d)
-  if (atEnd && d.version !== version) d.toEnd = true
+  if (d.version === version) return
+  changedOnDisk()
+  if (d.diff) void readDiff(d)
+  else if (atEnd) d.toEnd = true
 }
 
 /** The page's headings and links. Only markdown and HTML pages have them. */
@@ -563,6 +1235,7 @@ function goToAnchor(d: Doc, anchor: string) {
   goToLine(d, line)
 }
 function goToLine(d: Doc, line: number) {
+  if (d.diff) leaveDiff(d)
   if (d.kind === "html") d.raw = false // its lines are the rendered page's
   d.jump = line
 }
@@ -753,7 +1426,8 @@ function pageRows(frame: Frame, d: Doc, w: number, at: number[]): Line[] {
     return out.flatMap((rows, i) => (i ? [[], ...rows] : rows))
   }
 
-  const table = (rows: string[][], look: Look, w: number): Line[] => {
+  /** `starts` is told on which of the table's rows each row of cells starts, but for the first. */
+  const table = (rows: string[][], look: Look, w: number, starts: (cells: number, row: number) => void): Line[] => {
     const count = Math.max(...rows.map((r) => r.length)), room = w - 3 * (count - 1)
     const cells = rows.map((r, y) => Array.from({ length: count }, (_, x) => parts(r[x] ?? "").map((t) => inline(t, y ? look : strong))))
     const said = cells.map((r) => r.map((c) => c.map((l) => l.map((s) => s.text).join(""))))
@@ -762,11 +1436,13 @@ function pageRows(frame: Frame, d: Doc, w: number, at: number[]): Line[] {
     const least = natural.map((n, x) => Math.min(n, Math.max(6, ...said.flatMap((r) => r[x]!.flatMap((t) => (t.match(/[^\s/_.-]*[/_.-]+|[^\s/_.-]+/g) ?? []).map((p) => Math.min(16, widthOf(p))))))))
     if (least.reduce((a, b) => a + b, 0) > room) {
       if (rows.length === 1) return said[0]!.flatMap((c) => prefixed(fill([{ text: c.join(" "), style: strong.plain }], w - 2), { text: "• ", style: faint }, gapOf(2)))
-      return cells.slice(1).flatMap((r) => r.map((cell, x): Line[] => {
+      const out: Line[] = []
+      cells.slice(1).forEach((r, y) => { starts(y + 1, out.length); out.push(...r.map((cell, x): Line[] => {
         const name = said[0]![x]!.join(" ").trim(), value = cell.flatMap((l, i) => (i ? [{ text: " ", style: look.plain }, ...l] : l))
         if (!value.some((s) => s.text.trim())) return []
         return prefixed(fill(name ? [{ text: `${name}: `, style: strong.plain }, ...value] : value, w - 4), gapOf(2), gapOf(4))
-      }).flat().map((row, i): Line => (i ? row : [{ text: "• ", style: faint }, ...row.slice(1)])))
+      }).flat().map((row, i): Line => (i ? row : [{ text: "• ", style: faint }, ...row.slice(1)]))) })
+      return out
     }
     const widths = natural.map((n) => Math.min(n, Math.max(1, w)))
     for (let over = widths.reduce((a, b) => a + b, 0) - room; over > 0; over--) {
@@ -789,7 +1465,14 @@ function pageRows(frame: Frame, d: Doc, w: number, at: number[]): Line[] {
     })
     // Rows that take several lines need a line between them to be told apart.
     const tall = drawn.slice(1).some((r) => r.length > 1)
-    return drawn.flatMap((r, y) => (y === 0 ? [...r, line(faint)] : tall && y > 1 ? [line(rule), ...r] : r))
+    const out: Line[] = []
+    drawn.forEach((r, y) => {
+      if (tall && y > 1) out.push(line(rule))
+      if (y) starts(y, out.length)
+      for (const row of r) out.push(row)
+      if (!y) out.push(line(faint))
+    })
+    return out
   }
 
   /** A line of code between its characters, two columns in; a row that goes on from the one before starts with ↪. */
@@ -820,7 +1503,7 @@ function pageRows(frame: Frame, d: Doc, w: number, at: number[]): Line[] {
         if (b.level < 3) out.push([{ text: (b.level === 1 ? "━" : "─").repeat(w), style: faint }])
       } else if (b.k === "code") b.lines.forEach((l, i) => { at[b.n + 1 + i] = above + out.length; push(codeBlock(l, w)) }) // after its ``` line
       else if (b.k === "rule") out.push([{ text: "─".repeat(w), style: faint }])
-      else if (b.k === "table") push(table(b.rows, look, w))
+      else if (b.k === "table") push(table(b.rows, look, w, (y, at1) => { at[b.n + 1 + y] = row + at1 })) // after the line under its header
       else if (b.k === "quote") { const bar = { text: "│ ", style: faint }; push(prefixed(lay(b.kids, Math.max(4, w - 2), quoted, depth, row), bar, bar)) }
       else for (const item of b.items) {
         const mark = `${item.mark || BULLETS[depth % BULLETS.length]} `, wide = widthOf(mark)
@@ -833,12 +1516,12 @@ function pageRows(frame: Frame, d: Doc, w: number, at: number[]): Line[] {
   return lay(pageOf(d).blocks, Math.max(4, w), body, 0, 0)
 }
 
-/** `at` is the first row of each line that starts one: every line of code and plain text, a page's blocks and the lines of its code. */
+/** `at` is the first row of each line that starts one: every line of code and plain text, a page's blocks, the lines of its code and the rows of its tables. */
 let laid = { key: "", path: "", lines: [] as Line[], at: [] as number[], /** the pictures in it */ spots: [] as Spot[] }
 function layout(frame: Frame, d: Doc, w: number): Line[] {
   // The sign too: a file that is opened again starts at version 1 again, and may be another one by then.
-  const drawn = INLINE && d.kind === "markdown" && !d.raw && !d.say && outline(d).images.length > 0, cell = cellOf(frame)
-  const key = [d.path, d.version, d.sig, d.raw, w, ...(drawn ? [cell.width, cell.height, mostRows(), placeKey(ROOTS)] : [])].join("\0")
+  const drawn = INLINE && d.kind === "markdown" && !d.raw && !d.say && !d.diff && outline(d).images.length > 0, cell = cellOf(frame)
+  const key = [d.path, d.version, d.sig, d.raw, d.diff?.n, w, ...(drawn ? [cell.width, cell.height, mostRows(), placeKey(ROOTS)] : [])].join("\0")
   if (laid.key === key) return laid.lines
   if (drawn && inline.doc !== d) { dropShots(); inline.doc = d }
   const at: number[] = [], lines = lay(frame, d, w, at)
@@ -858,6 +1541,7 @@ const lineOfRow = (row: number) => Math.max(0, laid.at.findLastIndex((r) => r !=
 function lay(frame: Frame, d: Doc, w: number, at: number[]): Line[] {
   const s = (fg: number) => frame.styles.style({ fg: hex(fg), bg: hex(C.bg) })
   const note = (t: string): Line => [{ text: truncate(t, w), style: s(C.faint) }]
+  if (d.diff) return diffRows(d, w, (fg, bg = C.bg, bold = false) => frame.styles.style({ fg: hex(fg), bg: hex(bg), bold }), at)
   if (d.say) return wrap(d.say, w).map((t) => [{ text: t, style: s(C.sub) }])
   if (!d.source.trim()) return [note("(empty file)")]
   const plain = (source: string, at?: number[], first?: number): Line[] => plainRows(source, w, s(C.text), at, first)
@@ -920,27 +1604,32 @@ function codeRows(d: Doc, w: number, s: (fg: number) => number, at: number[]): L
   const out: Line[] = []
   src.forEach((tokens, n) => {
     at[n] = out.length
-    // The empty piece is where the text starts: the number, or the gap under it, isn't copied.
-    const start = (join: string): Span => ({ text: "", style: s(C.text), join })
-    let row: Span[] = [{ text: String(n + 1).padStart(digits) + "  ", style: s(C.faint) }, start("\n")], used = 0, before = 0
-    for (const { text, kind } of tokens) {
-      const style = s(SYNTAX[kind]), part = (from: number, to?: number): Span => ({ text: text.slice(from, to), style, src: tabs[n]!.slice(before, before + text.length).slice(from, to) })
-      let from = 0
-      for (let i = 0; i < text.length;) {
-        const c = clusterAt(text, i)
-        if (used + clusterWidth(c) > room && used > 0) {
-          if (i > from) row.push(part(from, i))
-          out.push(row)
-          row = [{ text: " ".repeat(digits + 2), style: s(C.faint) }, start("")]; used = 0; from = i
-        }
-        used += clusterWidth(c)
-        i = clusterEnd(c)
-      }
-      if (from < text.length) row.push(part(from))
-      before += text.length
-    }
-    out.push(row)
+    let before = 0
+    const pieces = tokens.map(({ text, kind }): Span => { before += text.length; return { text, style: s(SYNTAX[kind]), src: tabs[n]!.slice(before - text.length, before) } })
+    for (const row of cutRows(pieces, room, { text: String(n + 1).padStart(digits) + "  ", style: s(C.faint) }, { text: " ".repeat(digits + 2), style: s(C.faint) }, s(C.text))) out.push(row)
   })
+  return out
+}
+/** One line in rows of `room` columns, cut between characters: `first` is before the first row, `rest` before the others. */
+function cutRows(pieces: Span[], room: number, first: Line[number], rest: Line[number], style: number): Span[][] {
+  // The empty piece is where the text starts: the number, or the gap under it, isn't copied.
+  const out: Span[][] = [[first, { text: "", style, join: "\n" }]]
+  let used = 0
+  for (const p of pieces) {
+    const part = (from: number, to?: number) => out.at(-1)!.push({ ...p, text: p.text.slice(from, to), src: p.src!.slice(from, to) })
+    let from = 0
+    for (let i = 0; i < p.text.length;) {
+      const c = clusterAt(p.text, i)
+      if (used + clusterWidth(c) > room && used > 0) {
+        if (i > from) part(from, i)
+        out.push([rest, { text: "", style, join: "" }])
+        used = 0; from = i
+      }
+      used += clusterWidth(c)
+      i = clusterEnd(c)
+    }
+    if (from < p.text.length) part(from)
+  }
   return out
 }
 
@@ -971,8 +1660,8 @@ const state = {
   lit: undefined as undefined | { doc: Doc; line: number },
   /** The row the cursor is on, by key, so rows that come and go above it don't move it; and its last index. */
   cur: keyOf(0, ROOTS[0]!), idx: 0, treeTop: 0, follow: true,
-  /** The left pane shows the newest files, not the tree; `other` is the cursor of the one not shown. */
-  recent: false, other: "",
+  /** What the left pane lists, and where the cursor was in each of its lists. */
+  side: "tree" as Side, curs: {} as Partial<Record<Side, string>>,
   filter: "", typing: false, help: false, helpTop: 0, flash: "", flashEnd: 0,
   /** The server of the pages in the browser, once it runs. */
   preview: undefined as Preview | undefined,
@@ -1005,7 +1694,7 @@ const gone: Image[] = []
 /** Where a converter writes, while it does. Made when it is first needed, and gone with this process. */
 const CONVERTED = join(tmpdir(), `rexdeck-image-${process.pid}-${Date.now().toString(36)}`)
 /** A picture is what the reader shows of this file: not its details, and not why it can't. */
-const isPicture = (d: Doc | undefined) => d?.kind === "image" && !d.raw && !d.say
+const isPicture = (d: Doc | undefined) => d?.kind === "image" && !d.raw && !d.say && !d.diff
 const animated = () => pic.frames.length > 1
 
 function stopWorker() {
@@ -1335,6 +2024,12 @@ function age(ms: number) {
   const s = Math.max(0, Math.round((Date.now() - ms) / 1000))
   return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m` : s < 86400 ? `${Math.floor(s / 3600)}h` : `${Math.floor(s / 86400)}d`
 }
+/** The end of a name that is too long: what comes last tells more names apart, and says what kind of file it is. */
+function nameTail(name: string, w: number) {
+  let from = 0
+  while (from < name.length && widthOf(name.slice(from)) > (from ? w - 1 : w)) from = clusterEnd(clusterAt(name, from))
+  return (from ? "…" : "") + name.slice(from)
+}
 /** The end of a path: the file name matters more than where it starts. */
 function pathTail(p: string, w: number) {
   if (widthOf(p) <= w) return p
@@ -1373,18 +2068,19 @@ function view(frame: Frame) {
   let x = text(frame, 1, head.y, " FILES ", s(C.bg, C.badge, { bold: true })) + 1
   if (following.on) x = text(frame, x, head.y, "following", s(C.accent)) + 1
   if (state.narrow) x = text(frame, x, head.y, state.focus === "tree" ? "1/2" : "2/2", s(C.faint)) + 1
-  const facts = d && !d.say ? d.kind === "image" ? `${d.raw ? "details" : "picture"} · changed ${age(d.at)} ago` : `${d.raw && d.kind !== "text" && !state.edit ? "raw · " : ""}${d.count} line${d.count === 1 ? "" : "s"} · changed ${age(d.at)} ago` : ""
+  const facts = d?.diff ? ["diff", "hunks" in d.diff.data ? countsOf(d.diff.data) : "", against()].filter(Boolean).join(" · ") : d && !d.say ? d.kind === "image" ? `${d.raw ? "details" : "picture"} · changed ${age(d.at)} ago` : `${d.raw && d.kind !== "text" && !state.edit ? "raw · " : ""}${d.count} line${d.count === 1 ? "" : "s"} · changed ${age(d.at)} ago` : ""
   // That a page is shown as text matters more than the facts: without room for both, it stays.
-  const asText = d?.kind === "html" && !d.raw && !d.say && !state.edit
+  const asText = d?.kind === "html" && !d.raw && !d.say && !d.diff && !state.edit
   const served = state.preview ? `preview on :${state.preview.port}` : ""
   const says = asText ? [`shown as text, o opens the page · ${facts}`, "shown as text, o opens the page", "as text · o: page"] : [facts]
   const info = !asText && !served ? facts : [...says.map((t) => [served, t].filter(Boolean).join(" · ")), served].find((t) => W - x - t.length >= 24) ?? ""
   // What the tree starts at, then the open file, from there on when it is in the tree; where one of the two shows, its own.
+  // There the open file's name comes after the root: o, e and c act on that file.
   const root = ROOTS.length > 1 ? `${ROOTS.length} folders` : tilde(ROOTS[0]!), listOnly = state.narrow && state.focus === "tree"
   const inTree = d && !state.narrow && ROOTS.length === 1 && isUnder(d.path, ROOTS[0]!)
-  const title = !d || listOnly ? root : state.edit ? `editing ${basename(state.edit.doc.path)}` : inTree ? relative(ROOTS[0]!, d.path) : tilde(d.path)
-  const room = Math.max(8, W - x - (W > 60 || asText || served ? info.length + 3 : 1)), name = pathTail(title, room), left = room - widthOf(name) - 3
-  if (d && !state.narrow && left >= 8) {
+  const title = !d ? root : listOnly ? basename(d.path) : state.edit ? `editing ${basename(state.edit.doc.path)}` : inTree ? relative(ROOTS[0]!, d.path) : tilde(d.path)
+  const room = Math.max(8, W - x - (W > 60 || asText || served ? info.length + 3 : 1)), name = d && listOnly ? nameTail(title, Math.max(8, room - 3 - Math.min(widthOf(root), room >> 1))) : pathTail(title, room), left = room - widthOf(name) - 3
+  if (d && (!state.narrow || listOnly) && left >= 8) {
     x = text(frame, x, head.y, pathTail(root, left), s(C.sub))
     x = text(frame, x, head.y, " › ", s(C.faint))
   }
@@ -1404,6 +2100,11 @@ function view(frame: Frame) {
   // holds page text only.
   if (state.select) { state.tree = NONE; state.body = { ...state.body, x: main.x } }
   if (state.tree.rows) drawTree(frame, s)
+  if (find.doc && find.doc !== d) endFind()
+  else if (find.doc && !state.edit && find.sig !== searchedSig(find.doc)) { // the text is another one: search it again, and stay
+    const h = find.cur >= 0 ? hit(find.cur) : undefined
+    findIn(find.doc, find, h ? { line: h.line, column: h.start } : find.near, find.go, find.listed)
+  }
   if (pic.doc && (pic.doc !== d || d.say)) { dropPicture(); if (d?.kind !== "image") stopWorker() }
   if (state.body.rows) {
     if (state.edit) state.edit.ed.draw(frame, pageArea())
@@ -1417,8 +2118,10 @@ function view(frame: Frame) {
   if (state.help) return drawHelp(frame, main, foot.y, s)
   if (state.list) return drawList(frame, main, foot.y, s)
 
+  if (prompt.on) return drawPrompt(frame, foot.y, W, s)
+
   // Footer: the keys of the pane with the focus, then a message or the place in the file.
-  const other = state.recent ? "t tree" : "t newest"
+  const other = state.side === "tree" ? "t newest" : "t tree"
   const page = d && !d.say ? outline(d) : undefined
   const mine = [
     ...(page?.links.length ? ["l links"] : []), ...(page?.heads.length ? ["h headings"] : []), ...(page?.images.length ? ["i images"] : []),
@@ -1427,30 +2130,38 @@ function view(frame: Frame) {
   const editor = typesHere() ? state.edit!.ed : undefined, where = editor?.status() ?? ""
   const back = before ? [`\` back to ${truncate(placeName(before), 24)}`] : []
   // Where one of the two shows, w is what brings the other: it comes first.
-  const swap = state.focus !== "tree" ? `w ${state.narrow ? "files" : state.recent ? "list" : "tree"}` : state.edit ? "w editor" : state.narrow ? "w page" : "w reader"
+  const swap = state.focus !== "tree" ? `w ${state.narrow ? "files" : state.side === "tree" ? "tree" : "list"}` : state.edit ? "w editor" : state.narrow ? "w page" : "w reader"
   const [first, later] = state.narrow ? [[swap], []] : [[], [swap]]
-  const keys = editor ? (editor.asking ? [] : ["ctrl+s save · esc close", "⇧tab tree", "ctrl+z undo"])
+  const live = find.doc === d && find.q && !state.edit ? findSays() : ""
+  const keys = editor ? (editor.asking ? [] : ["ctrl+s save · esc close", "⇧tab tree", "ctrl+z undo", "ctrl+f find"])
     : state.select ? ["select mode · s or esc to leave", "↑↓ scroll"]
-    : state.typing ? [state.recent ? "file name, in this list" : "file name, in the folders opened so far", "↑↓ move", "⏎ open", "esc clears"]
-    : state.focus === "tree" ? [...first, "↑↓ move", "⏎ open", ...(state.recent ? [] : ["← collapse"]), ...back, "/ filter", ...(state.filter ? ["x clears it"] : []), ...later, ...(state.recent ? [] : ["- folder above"]), other, ...mine, "v move", "q close", "? keys"]
+    : state.typing ? [state.side === "tree" ? "file name, in the folders opened so far" : "file name, in this list", "↑↓ move", "⏎ open", "esc clears"]
+    : state.focus === "tree" && state.side === "results" ? [...first, "↑↓ move", "⏎ go there", "S search", "esc tree", "J K next file", "/ filter", ...(state.filter ? ["x clears it"] : []), ...later, ...mine, "v move", "q close", "? keys"]
+    : state.focus === "tree" && state.side === "changed" ? [...first, "↑↓ move", "⏎ open", ...(d && !isGone(d) ? [`D ${d.diff ? "file" : "diff"}`] : []), "M tree", ...(SINCE ? [`B ${git.ref === "HEAD" ? `since ${SINCE}` : "uncommitted"}`] : []), "/ filter", ...(state.filter ? ["x clears it"] : []), ...later, ...mine, "v move", "q close", "? keys"]
+    : state.focus === "tree" ? [...first, "↑↓ move", "⏎ open", ...(state.side === "tree" ? ["← collapse"] : []), ...back, "/ filter", ...(state.filter ? ["x clears it"] : []), ...later, "S search", ...(results.q ? ["R results"] : []), ...(git.list.length ? ["M changed"] : []), ...(state.side === "tree" ? ["- folder above"] : []), other, ...mine, "v move", "q close", "? keys"]
     : d && isPicture(d) ? [...first, ...(animated() ? [`space ${pic.paused ? "play" : "pause"}`, ", . frame"] : []), "+ - zoom", ...(pic.scale ? ["0 fit"] : []), ...(pic.scale === 1 ? [] : ["1 real size"]), ...(larger() ? ["←↑↓→ move it"] : []),
       "J K next file", ...mine, ...back, "r details", "o browser", "c copy path", ...later, other, "v move", "q close", "? keys"]
     : state.sel && state.body.rows ? [...first, ...(OWN.has("a") ? [] : ["a whole page"]), "c copy the file", "↑↓ scroll", ...later, "? keys", "esc deselects"]
-    : [...first, "↑↓ scroll", ...(d ? ["J K next file"] : []), ...mine, ...back, ...(d && d.kind !== "text" ? [`r ${d.kind === "image" ? "picture" : d.kind === "svg" ? (d.raw ? "source" : "details") : d.raw ? "rendered" : "raw"}`] : []),
+    : live ? [...first, "n p next match", find.listed ? "esc list" : "esc ends the search", "↑↓ scroll", "ctrl+f find", ...(d!.kind === "image" ? [] : ["e edit there"]), ...(find.listed ? ["J K next file"] : []), ...later, "v move", "q close", "? keys"]
+    : d?.diff ? [...first, "↑↓ scroll", "n p next hunk", ...(isGone(d) ? [] : ["D file", "e edit there"]), "J K next file", ...(state.back.length ? ["⌫ back"] : []), "s select", "y copy path", ...later, "v move", "q close", "? keys"]
+    : [...first, "↑↓ scroll", ...(d ? ["J K next file", "ctrl+f find"] : []), ...(d && git.files.has(d.path) ? ["D diff"] : []), ...mine, ...back, ...(d && d.kind !== "text" ? [`r ${d.kind === "image" ? "picture" : d.kind === "svg" ? (d.raw ? "source" : "details") : d.raw ? "rendered" : "raw"}`] : []),
       ...(d ? [`o ${isPage(d) ? "browser" : "its app"}`, ...(d.kind === "image" ? [] : ["e edit"]), "s select", "c copy", ...(page && codeBlocks(d).length ? ["C copy code"] : []), "y copy path"] : []), ...later, other, "g G ends", "v move", "q close", "? keys"]
   const top = Math.min(d?.offset ?? 0, maxTop())
-  const wrote = news(!editor && !state.typing && !state.select), told = [state.flash || busy(), wrote].filter(Boolean).join(" · ")
-  const place = editor ? [told, W < 70 ? where.replace(/line (\d+), column /, "$1:") : where].filter(Boolean).join(" · ") : told || (d && !state.edit && !d.say && state.body.rows && state.total > state.body.rows ? `${top + 1}–${Math.min(state.total, top + state.body.rows)} of ${state.total}` : "")
+  const wrote = news(!editor && !state.typing && !state.select && !choosing()), told = [state.flash || busy(), wrote].filter(Boolean).join(" · ")
+  const place = editor ? [told, W < 70 ? where.replace(/line (\d+), column /, "$1:") : where].filter(Boolean).join(" · ") : told || (live && `“${truncate(find.q, 30)}” ${live}`) || (d && !state.edit && !said(d) && state.body.rows && state.total > state.body.rows ? `${top + 1}–${Math.min(state.total, top + state.body.rows)} of ${state.total}` : "")
   // What doesn't fit goes, the last key (? lists them all) staying; while editing, the first.
   const free = Math.max(0, W - widthOf(place) - 4)
   while (keys.length > (state.select || editor ? 1 : 2) && widthOf(keys.join(" · ")) > free) keys.splice(editor ? -1 : -2, 1)
   text(frame, 1, foot.y, truncate(keys.join(" · "), free), s(C.faint))
   if (place) text(frame, Math.max(1, W - widthOf(place) - 1), foot.y, truncate(place, W - 2), s(told ? C.accent : C.faint, C.bg, { bold: !!state.flash || !!wrote }))
 }
+/** Enter goes to a match of the list. */
+const choosing = () => state.side === "results" && state.focus === "tree"
 /** What your own commands are doing, while they run. */
 const busy = () => (state.running.length ? `${state.running.join(", ")}…` : "")
 type Style = (fg: number, bg?: number, extra?: StyleInput) => number
 
+const WIDE_TREE = 34 // columns from which the left pane has room for a changed file's lines
 function drawTree(frame: Frame, s: Style) {
   const all = rows()
   cursor(all)
@@ -1461,29 +2172,61 @@ function drawTree(frame: Frame, s: Style) {
     text(frame, x + 1, t.y, `${n} file${n === 1 ? "" : "s"}`, s(C.faint), t)
     state.tree = { ...t, y: t.y + 1, rows: t.rows - 1 }
   }
+  if (state.side === "results") {
+    const t = state.tree, flags = [results.word ? "whole word" : "", results.regex ? "regular expression" : ""].filter(Boolean).join(", ")
+    text(frame, t.x + 1, t.y, truncate(results.q ? `“${results.q}”${flags ? ` · ${flags}` : ""}` : "find in these files", t.columns - 2), s(C.text, C.bg, { bold: true }), t)
+    text(frame, t.x + 1, t.y + 1, truncate(resultsSay(), t.columns - 2), s(results.error ? REMOVED.fg : C.faint), t)
+    state.tree = { ...t, y: t.y + 2, rows: Math.max(0, t.rows - 2) }
+  }
+  if (state.side === "changed") {
+    const t = state.tree, sum = (of: "added" | "removed") => [...git.files.values()].reduce((n, c) => n + (c[of] ?? 0), 0)
+    text(frame, t.x + 1, t.y, truncate(!git.at ? "reading…" : `${git.list.length} changed · ${countsOf({ added: sum("added"), removed: sum("removed") })}`, t.columns - 2), s(C.text, C.bg, { bold: true }), t)
+    text(frame, t.x + 1, t.y + 1, truncate(git.why || against(), t.columns - 2), s(C.faint), t)
+    state.tree = { ...t, y: t.y + 2, rows: Math.max(0, t.rows - 2) }
+  }
   const t = state.tree
   if (state.follow) state.treeTop = scrollIntoView(state.treeTop, state.idx, t.rows, all.length)
   state.follow = false
   state.treeTop = clamp(state.treeTop, 0, Math.max(0, all.length - t.rows))
-  if (state.recent && !newest.files.length) wrap("No markdown, HTML or image files in these folders yet.", t.columns - 2).forEach((l, i) => text(frame, t.x + 1, t.y + i, l, s(C.faint), t))
+  if (state.side === "recent" && !newest.files.length) wrap("No markdown, HTML or image files in these folders yet.", t.columns - 2).forEach((l, i) => text(frame, t.x + 1, t.y + i, l, s(C.faint), t))
   all.slice(state.treeTop, state.treeTop + t.rows).forEach((r, i) => {
     const y = t.y + i
     const on = state.treeTop + i === state.idx
     const bg = on ? (state.focus === "tree" ? C.sel : C.card) : C.bg
     if (on) paint(frame, { x: t.x, y, columns: t.columns, rows: 1 }, s(C.text, bg))
+    if (r.match) return drawMatch(frame, r.match, { ...t, y, rows: 1 }, on, bg, s)
     const isOpen = !r.dir && r.path === state.doc?.path
     const x = text(frame, t.x + 1 + r.depth * 2, y, r.dir ? (r.open ? "▾ " : "▸ ") : isOpen ? "● " : isImage(r.path) ? "▦ " : "  ", s(isOpen ? C.badge : C.faint, bg), t)
-    if (state.recent) { // name, folder, age at the right edge; where there is room, a long name leaves some for the folder
+    if (state.side === "recent") { // name, folder, age at the right edge; where there is room, a long name leaves some for the folder
       const end = t.x + t.columns - 1 - r.note.length, room = end - x - 1, dir = tilde(dirname(r.path))
       const nx = text(frame, x, y, truncate(r.name, Math.max(1, room > 30 ? room - 11 : room)), s(isOpen ? C.badge : on ? C.text : C.sub, bg, { bold: isOpen || (on && state.focus === "tree") }), t)
       if (end - nx > 5) text(frame, nx + 1, y, pathTail(dir, end - nx - 2), s(C.faint, bg), t)
       text(frame, end, y, r.note, s(C.faint, bg), t)
       return
     }
-    const w = Math.max(1, t.x + t.columns - x - 1 - (r.note ? r.note.length + 1 : 0))
-    const nx = text(frame, x, y, (r.depth ? truncate : pathTail)(r.name, w), s(isOpen ? C.badge : r.dir ? C.accent : on ? C.text : C.sub, bg, { bold: isOpen || (on && state.focus === "tree") }), t)
-    if (r.note) text(frame, nx + 1, y, r.note, s(C.faint, bg), t)
+    // After the name: a file's mark, or how many changed files are in a closed folder; at the edge of a wide pane its lines.
+    const mark = r.change && MARK[r.change.state], inside = r.dir && !r.open ? git.folders.get(r.path) ?? 0 : 0
+    const after = r.note || (inside ? String(inside) : mark?.sign ?? ""), end = t.x + t.columns - 1, gone = r.change?.state === "deleted"
+    const w = Math.max(1, end - x - (after ? after.length + 1 : 0)), lines = r.change && t.columns >= WIDE_TREE ? countsOf(r.change) : ""
+    const name = (r.depth ? truncate : pathTail)(r.name, lines && w - lines.length - 1 >= 10 ? w - lines.length - 1 : w)
+    const nx = text(frame, x, y, name, s(isOpen ? C.badge : gone ? C.faint : r.dir ? C.accent : on ? C.text : C.sub, bg, { bold: isOpen || (on && state.focus === "tree") }), t)
+    if (after) text(frame, nx + 1, y, after, s(r.note ? C.faint : mark?.fg ?? C.code, bg, { bold: !!mark }), t)
+    if (lines && end - lines.length > nx + 2) text(frame, end - lines.length, y, lines, s(C.faint, bg), t)
   })
+}
+
+/** A match in the list: its line number, and as much of the line as fits, with the match in it. */
+function drawMatch(frame: Frame, m: FileMatch, t: Rect, on: boolean, bg: number, s: Style) {
+  const flat = m.text.replace(/[\x00-\x1f\x7f]/g, " "), x = text(frame, t.x + 1, t.y, String(m.line + 1).padStart(5) + "  ", s(C.faint, bg), t), room = t.x + t.columns - 1 - x
+  let from = Math.min(m.start, flat.search(/\S|$/))
+  if (widthOf(flat.slice(from, m.end)) > room) { // too far on: some of what is before it, and the match
+    from = m.start
+    while (from > 0 && widthOf(flat.slice(from - 1, m.start)) < room / 3) from--
+    if (!flat.slice(from).isWellFormed()) from++
+  }
+  const clip = { ...t, columns: t.columns - 1 }, lead = from > flat.search(/\S|$/) ? "…" : ""
+  const a = text(frame, x, t.y, lead + flat.slice(from, m.start), s(on ? C.text : C.sub, bg), clip), b = text(frame, a, t.y, flat.slice(m.start, m.end), s(C.code, bg, { bold: true }), clip)
+  text(frame, b, t.y, flat.slice(m.end), s(on ? C.text : C.sub, bg), clip)
 }
 
 function drawReader(frame: Frame, s: Style) {
@@ -1499,16 +2242,18 @@ function drawReader(frame: Frame, s: Style) {
   if (laid !== was && !(state.sel && laid.path === was.path && textOf(lines, state.sel) === textOf(was.lines, state.sel))) state.sel = state.drag = undefined
   land(state.doc)
   if (state.doc.toEnd) Object.assign(state.doc, { offset: maxTop(), toEnd: false })
+  landFind(state.doc)
   // The offset itself is left alone: a file caught half-written, or gone for a moment, comes back where you were.
   const top = Math.min(state.doc.offset, maxTop())
   if (state.select) {
     // Line numbers aren't page text: they are left out, and the rows stay where they are.
-    const numbered = state.doc.kind === "code" && !state.doc.raw && !state.doc.say && state.doc.source.trim()
+    const numbered = state.doc.diff ? state.doc.diff.lines.length : state.doc.kind === "code" && !state.doc.raw && !state.doc.say && state.doc.source.trim()
     drawLines(frame, area, lines.slice(top, top + area.rows).map((r) => (numbered ? r.slice(1) : r)))
     return
   }
   drawLines(frame, area, lines, top)
   drawShots(frame, area, top, s)
+  drawHits(frame, state.doc, area, top, s)
   if (state.lit?.doc === state.doc) {
     const row = rowOf(state.lit.line)
     for (let r = row; r === row || goesOn(lines[r]); r++) restyle(frame, area, r - top, 0, Infinity, s(C.bg, C.accent, { bold: true }))
@@ -1519,7 +2264,9 @@ function drawReader(frame: Frame, s: Style) {
       if (!spotOf(lines[r])) restyle(frame, area, r - top, Math.max(startOf(lines[r]), r === from.row ? from.col : 0), r === to.row ? to.col : Infinity, reversed)
     }
   }
-  const y = state.doc.mark < 0 ? -1 : b.y + rowOf(state.doc.mark) - top
+  // A match is marked at its own row: a paragraph's line isn't known better than by where the paragraph starts.
+  const mine = find.doc === state.doc && find.cur >= 0 && hit(find.cur).line === state.doc.mark ? cellsOf(state.doc, find.cur)[0]!.row : rowOf(state.doc.mark)
+  const y = state.doc.mark < 0 ? -1 : b.y + mine - top
   if (y >= b.y && y < b.y + b.rows) text(frame, b.x, y, "▸", s(C.badge, C.bg, { bold: true }))
 }
 const maxTop = () => Math.max(0, state.total - state.body.rows)
@@ -1541,8 +2288,19 @@ function restyle(frame: Frame, area: Rect, y: number, a: number, b: number, styl
 function land(d: Doc) {
   const { jump, step } = d
   d.jump = -1; d.step = 0
-  if (d.say) return
+  if (said(d)) return
   const go = (line: number) => { d.mark = line; d.offset = Math.min(rowOf(line), maxTop()) }
+  if (d.diff) { // a hunk shows from the rule above it, with its first change marked
+    const { diff } = d, hunks = diff.hunks, here = d.mark >= 0 ? d.mark : maxTop() && d.offset ? lineOfRow(Math.min(d.offset, maxTop())) : -1
+    const show = (i: number) => { const h = hunks.findLast((h) => h.from <= i); go(i); if (h && i - h.from <= 3) d.offset = Math.min(rowOf(h.from) - 1, maxTop()) }
+    if (jump >= 0 && diff.lines.length) show(diffLine(diff, jump))
+    if (!step) return
+    const i = step > 0 ? hunks.findIndex((h) => h.first > here) : hunks.findLastIndex((h) => h.first < here)
+    if (i < 0) return say(!hunks.length ? "no changes here" : step > 0 ? "no hunk after this one" : "no hunk before this one")
+    const to = clamp(i + step - Math.sign(step), 0, hunks.length - 1)
+    show(hunks[to]!.first)
+    return say(`hunk ${to + 1} of ${hunks.length}`)
+  }
   if (jump >= 0) go(jump)
   if (!step) return
   // On a page that fits, no row is "where you are" until a heading is marked: n starts at the first one.
@@ -1578,6 +2336,13 @@ const KEYS: [string, string][] = [
   ["h", "the page's headings: ⏎ goes to one"],
   ["i", "the images in a markdown page: ⏎ opens one, where a GIF plays. In the page each shows over its text (files.inlineImages)"],
   ["] [ / n p", "next and previous heading"],
+  ["ctrl+f", "find in the open page, or in the text you edit: ⏎ and ⇧⏎ (or ↓ ↑) go to the next and previous match, alt+w looks for whole words, alt+r takes a regular expression, ⇥ goes to the page with the matches marked, esc ends the search. Capitals count only when you type one"],
+  ["n N", "while matches are marked: the next and previous one (p goes back too)"],
+  ["S", "find in the files of the tree (ctrl+shift+f does it too): the matches are listed in its place, ⏎ goes to one, esc or t shows the tree. What git ignores and linked folders are not searched"],
+  ["R", "the results of that search again, or the tree"],
+  ["M", "the changed files alone, the newest first, or the tree again. The marks: + new, ~ modified, - deleted, → renamed, ! conflict; a closed folder has the number of changed files in it"],
+  ["B", "in the changed files: compare with the last commit, or with the branch or commit files.changes.since names"],
+  ["D", "the open file's diff, or the file again. In a diff, n and p go to the next and previous hunk, and e edits at the marked line (a click marks one)"],
   ["⌫ / b", "back to the file that was open before, where you left it"],
   ["+ - 0 1", "on a picture, in the reader: larger, smaller, all of it, its real size; the arrows move one that is larger than the pane"],
   ["space , .", "on a GIF, in the reader: pause or play; a frame back or on"],
@@ -1695,9 +2460,9 @@ function copySelection(frame: Frame) {
 function selectAll(frame: Frame) {
   const d = state.doc
   if (!d) return flash("no file is open")
-  if (d.say) return flash("nothing copied: this file isn't shown")
+  if (said(d)) return flash("nothing copied: this file isn't shown")
   if (isPicture(d)) return flash("a picture has no text: c copies its path, r shows its details")
-  if (!d.source.trim()) return flash("nothing copied: this file is empty")
+  if (!d.diff && !d.source.trim()) return flash("nothing copied: this file is empty")
   state.focus = "reader"
   const lines = layout(frame, d, Math.max(1, (state.narrow ? MAIN : state.body).columns - 4))
   state.sel = { from: { row: 0, col: 0 }, to: { row: lines.length - 1, col: Infinity } }
@@ -1713,7 +2478,8 @@ function cellAt(x: number, y: number): Pos {
 /** A press on the page: a new selection starts here. The second one on the same cell takes the word, the third the line. */
 function pressPage(x: number, y: number) {
   state.sel = state.drag = undefined
-  if (!state.doc || state.doc.say || isPicture(state.doc)) return
+  if (!state.doc || said(state.doc) || isPicture(state.doc)) return
+  if (state.doc.diff?.lines.length) state.doc.mark = lineOfRow(cellAt(x, y).row) // for e
   const at = cellAt(x, y), last = state.press, time = Date.now()
   const count = same(at, last.at) && time - last.time < 500 ? last.count % 3 + 1 : 1
   state.press = { at, time, count }
@@ -1869,7 +2635,7 @@ function editOutside() {
 }
 
 /** An HTML page shown as text has lines of its own, which say nothing about the ones in its source. */
-const sourceLines = (d: Doc) => d.kind !== "html" || d.raw
+const sourceLines = (d: Doc) => !!d.diff || d.kind !== "html" || d.raw
 
 /** E, and e without files.editor: the open file in the editor, in the reader's place and at the line it was showing. */
 function editHere(frame: Frame) {
@@ -1883,11 +2649,10 @@ function editHere(frame: Frame) {
     const st = statSync(d.path)
     if (!st.isFile()) return flash(`${basename(d.path)} isn't a regular file, so it can't be edited`)
     const text = readFileSync(d.path, "utf8")
-    // The line n, p or a link went to, when it is on the screen; else the one on top.
-    const top = Math.min(d.offset, maxTop()), marked = d.mark >= 0 ? rowOf(d.mark) : -1
-    const known = !d.say && laid.path === d.path && sourceLines(d)
-    const line = d.jump >= 0 ? d.jump + 1 : !known ? 1 : (marked >= top && marked < top + Math.max(1, state.body.rows) ? d.mark : lineOfRow(top)) + 1
+    const known = !said(d) && laid.path === d.path && sourceLines(d), at = known ? lineInView(d) : 0
+    const line = d.jump >= 0 ? d.jump + 1 : (known && d.diff ? fileLine(d.diff, at) : at) + 1
     const copy = (t: string) => { const n = [...t].length; copyText(t, frame); say(`copied ${t.includes("\n") ? linesOf(t) : `${n} character${n === 1 ? "" : "s"}`}`) }
+    endFind()
     state.edit = { ed: createEditor({ path: d.path, text, mtimeMs: st.mtimeMs, line, copy }), doc: d }
     Object.assign(state, { focus: "reader", typing: false, sel: undefined, drag: undefined, flash: "" })
   } catch (e) {
@@ -1897,12 +2662,13 @@ function editHere(frame: Frame) {
 }
 
 /** The keys are the editor's: it has the focus, or it asked something. */
-const typesHere = () => !!state.edit && (state.focus === "reader" || state.edit.ed.asking)
+const typesHere = () => !!state.edit && !prompt.on && (state.focus === "reader" || state.edit.ed.asking)
 
 /** Do something the editor is in the way of. With unsaved text it asks first, and `then` waits for its answer. */
 function leave(then: () => void) {
   const e = state.edit
   if (!e) return then()
+  if (prompt.on) closePrompt()
   e.then = then
   if (e.ed.leave()) closeEditor()
   else Object.assign(state, { focus: "reader", typing: false, flash: "" })
@@ -1912,8 +2678,11 @@ function leave(then: () => void) {
 function closeEditor() {
   const { ed, doc, then } = state.edit!
   state.edit = undefined
+  endFind()
   load(doc)
-  if (sourceLines(doc)) {
+  changedOnDisk()
+  if (doc.diff) void readDiff(doc, ed.line - 1)
+  else if (sourceLines(doc)) {
     doc.jump = ed.line - 1
     if (laid.path === doc.path) doc.offset = rowOf(doc.jump) // for b, when it isn't drawn before the next file
   }
@@ -1927,7 +2696,7 @@ function editorKey(key: Key, ch: string): boolean {
     state.focus = "tree"
     return true
   }
-  if (did === "saved") load(e.doc)
+  if (did === "saved") { load(e.doc); changedOnDisk() }
   if (did === "saved" || (did === "close" && unsaved && !e.ed.dirty)) say("saved") // s in its question saves too
   if (did === "close") closeEditor()
   else if (!e.ed.asking) e.then = undefined // the answer was to stay
@@ -1985,6 +2754,7 @@ function followFile(file: string, line: number, anchor?: string) {
   if (anchor !== undefined) goToAnchor(d, anchor)
   else if (line >= 0) {
     if (d.kind === "html") d.raw = true // the number counts the page's source lines
+    d.diff = undefined
     d.jump = Math.min(line, Math.max(0, d.count - 1))
   }
 }
@@ -1992,7 +2762,7 @@ function followFile(file: string, line: number, anchor?: string) {
 function openFolder(dir: string) {
   const root = ROOTS.findIndex((r) => dir === r || isUnder(dir, r))
   if (root < 0) return flash(`${tilde(dir)} is a folder outside this tree`)
-  if (state.recent) showRecent(false)
+  if (state.side !== "tree") showSide("tree")
   state.filter = ""
   openTo(root, dir)
   Object.assign(state, { cur: keyOf(root, dir), follow: true, focus: "tree" })
@@ -2016,8 +2786,8 @@ function listHeadings() {
 function stepHeading(n: number) {
   const d = state.doc
   if (!d) return flash("no file is open")
-  if (d.kind === "image") return flash("a picture has no headings")
-  if (d.kind === "html") d.raw = false
+  if (d.kind === "image" && !d.diff) return flash("a picture has no headings")
+  if (d.kind === "html" && !d.diff) d.raw = false
   if (state.narrow) state.focus = "reader"
   d.step += n
 }
@@ -2131,7 +2901,7 @@ function moveTo(i: number, all: Row[]) {
 }
 const step = (n: number) => { const all = rows(); moveTo(cursor(all) + n, all); rest() }
 const selected = () => { const all = rows(); return all[cursor(all)] }
-const scrollTo = (n: number) => { if (state.doc && !state.doc.say) Object.assign(state.doc, { offset: clamp(n, 0, maxTop()), mark: -1 }) }
+const scrollTo = (n: number) => { if (state.doc && !said(state.doc)) Object.assign(state.doc, { offset: clamp(n, 0, maxTop()), mark: -1 }) }
 const scrollBy = (n: number) => isPicture(state.doc) ? pan(0, n) : scrollTo(Math.min(state.doc?.offset ?? 0, maxTop()) + n)
 
 /** The reader's keys: scrolling. */
@@ -2159,6 +2929,7 @@ function activate(r: Row | undefined, how: "enter" | "right" | "click") {
     openFile(r.path)
     state.typing = false
     if (how !== "click" || state.narrow) state.focus = "reader"
+    if (state.side === "results") showMatch(r)
   }
   if (r.path === state.edit?.doc.path) open() // the file that is being edited
   else leave(open)
@@ -2181,7 +2952,7 @@ function setFilter(f: string) {
   if (f) moveTo(Math.max(0, all.findIndex((r) => !r.dir)), all)
   state.follow = true
 }
-function clearFilter() { state.filter = ""; state.typing = false; state.follow = true; if (state.doc && !state.recent) reveal(state.doc.path) }
+function clearFilter() { state.filter = ""; state.typing = false; state.follow = true; if (state.side === "tree") pointAt(state.doc?.path) }
 
 /** A list's keys and clicks. */
 function listKey(l: NonNullable<typeof state.list>, key: Key, ch: string): boolean {
@@ -2208,6 +2979,7 @@ function listKey(l: NonNullable<typeof state.list>, key: Key, ch: string): boole
 const inside = (r: Rect, x: number, y: number) => x >= r.x && x < r.x + r.columns && y >= r.y && y < r.y + r.rows
 function mouse(m: NonNullable<Key["mouse"]>, frame: Frame): boolean {
   const turn = m.action === "scroll-up" ? -3 : m.action === "scroll-down" ? 3 : 0
+  if (prompt.on && m.action === "press") closePrompt()
   // The editor's: all in its area, and a drag from there that goes past it.
   if (state.edit && (inside(state.body, m.x, m.y) || (!turn && m.action !== "press"))) {
     const press = m.action === "press" && m.button === "left"
@@ -2239,11 +3011,12 @@ ROOTS.forEach((r, i) => { expanded.add(keyOf(i, r)); list(r) })
 const first = opt("--open")[0] ?? (TARGET && !isDir(TARGET) ? TARGET : "")
 if (START) { openTo(0, START); state.cur = keyOf(0, START) }
 if (first) { openFile(expand(first)); reveal(expand(first)); state.focus = "reader" }
-if (argv().includes("--recent")) showRecent(true)
+if (argv().includes("--recent")) showSide("recent")
 notePlace()
 
 askForClicks()
 watchRoots()
+watchGit()
 const app = runApp({
   view,
   mouse: { motion: true },
@@ -2260,7 +3033,7 @@ const app = runApp({
     if (state.focus === "reader" && state.doc) state.doc.passed = false
     // Ctrl+C ends the view wherever it is pressed; in the editor it is the editor's.
     if (is("ctrl+c") && state.edit?.ed.dirty && (state.help || state.list || !typesHere())) {
-      state.help = false; state.list = undefined
+      state.help = false; state.list = undefined; prompt.on = ""
       leave(() => quit(130))
       return true
     }
@@ -2278,6 +3051,9 @@ const app = runApp({
       return scrollKey(key, ch)
     }
     if (key.mouse) return mouse(key.mouse, frame)
+    if (prompt.on) return promptKey(key, ch)
+    if (is("ctrl+f") && !state.edit?.ed.asking) { openPrompt("page"); return true }
+    if (is("ctrl+shift+f") && !state.edit?.ed.asking) { openPrompt("project"); return true }
     if (typesHere()) return editorKey(key, ch)
     if (state.typing) {
       if (is("escape")) clearFilter()
@@ -2290,7 +3066,7 @@ const app = runApp({
       else return false
       return true
     }
-    if (following.next && (is("enter") || ch === "F")) { leave(() => openNext(true)); return true }
+    if (following.next && ((is("enter") && !choosing()) || ch === "F")) { leave(() => openNext(true)); return true }
     if (ch === "F") { followKey(); return true }
     if (is("tab") || is("shift+tab") || ch === "w") { state.focus = state.focus === "tree" ? "reader" : "tree"; return true }
     if (ch === "?") { state.help = true; return true }
@@ -2298,7 +3074,7 @@ const app = runApp({
     if (ch === "v") {
       // The new copy starts in another folder: name the root and the open file in full.
       const asConfig = FROM_CONFIG && (ROOTS.length > 1 || ROOTS[0] === CFG.roots[0])
-      const args = [...(asConfig ? [] : [ROOTS[0]!]), ...(state.recent ? ["--recent"] : []), ...(following.on ? ["--follow"] : CFG.follow === true ? ["--no-follow"] : []), ...(state.doc ? ["--open", state.doc.path] : [])]
+      const args = [...(asConfig ? [] : [ROOTS[0]!]), ...(state.side === "recent" ? ["--recent"] : []), ...(following.on ? ["--follow"] : CFG.follow === true ? ["--no-follow"] : []), ...(state.doc ? ["--open", state.doc.path] : [])]
       leave(() => flash(moveSelf("files", args, () => quit(0))))
       return true
     }
@@ -2307,8 +3083,10 @@ const app = runApp({
     if (state.doc && isPicture(state.doc) && ((ch === " " && pause()) || (state.focus === "reader" && pictureKey(key, ch)))) return true
     if (is("escape")) {
       if (state.sel && state.body.rows) state.sel = state.drag = undefined
+      else if (find.doc && !find.listed) endFind()
       else if (state.filter) clearFilter()
       else if (state.focus === "reader") state.focus = "tree"
+      else if (state.side === "changed" || state.side === "results") showSide("tree")
       else return false
       return true
     }
@@ -2323,6 +3101,8 @@ const app = runApp({
     if (ch === "l") { listLinks(); return true }
     if (ch === "h") { listHeadings(); return true }
     if (ch === "i") { listImages(); return true }
+    if (find.doc && (ch === "n" || ch === "p" || ch === "N")) { stepFind(ch === "n" ? 1 : -1); return true }
+    if (ch === "N") { flash("no search is on: ctrl+f starts one"); return true }
     if (ch === "]" || ch === "n") { leave(() => stepHeading(1)); return true }
     if (ch === "[" || ch === "p") { leave(() => stepHeading(-1)); return true }
     if (is("backspace") || ch === "b") { goBack(); return true }
@@ -2332,12 +3112,18 @@ const app = runApp({
     if (ch === "O") { void copyUrl(frame); return true }
     if (ch === "e" && CFG_EDITOR) { editOutside(); return true }
     if (ch === "e" || ch === "E") { editHere(frame); return true }
-    if (ch === "t") { showRecent(!state.recent); state.focus = "tree"; return true }
+    if (ch === "t") { showSide(state.side === "tree" ? "recent" : "tree"); state.focus = "tree"; return true }
+    if (ch === "S") { openPrompt("project"); return true }
+    if (ch === "R") { showResults(); return true }
+    if (ch === "M") { showChanged(); return true }
+    if (ch === "B") { nextBase(); return true }
+    if (ch === "D") { leave(diffKey); return true }
     if (ch === "J" || is("shift+down")) { stepFile(1); return true }
     if (ch === "K" || is("shift+up")) { stepFile(-1); return true }
     if (ch && "-~.zZ".includes(ch)) { treeKey(ch); return true }
     if (ch === "`") { swapPlace(); return true }
     if (ch === "P") { listPlaces(); return true }
+    if (ch === "r" && state.doc?.diff) { flash("this is the file's diff: D shows the file"); return true }
     if (ch === "r") {
       if (state.doc && state.doc.kind !== "text") leave(() => Object.assign(state.doc!, { raw: !state.doc!.raw, offset: 0, mark: -1, jump: -1 })); else flash(state.doc ? "this file has no rendered form" : "no file is open")
       return true
@@ -2362,7 +3148,8 @@ setInterval(() => {
   if (state.doc && (!large(state.doc) || ++seconds % 5 === 0)) reload(state.doc)
   checkFacts()
   showNext()
-  if (state.recent && state.tree.rows && Date.now() - newest.at >= RECENT_EVERY) readNewest()
+  if (state.side === "recent" && state.tree.rows && Date.now() - newest.at >= RECENT_EVERY) readNewest()
+  if (state.tree.rows && git.at && !git.why && Date.now() - git.at >= (state.side === "changed" ? LISTED_EVERY : CHANGES_EVERY)) void readChanges()
   for (const dir of listings.keys()) {
     list(dir)
     // A folder that went away is forgotten, unless it is one of the roots.

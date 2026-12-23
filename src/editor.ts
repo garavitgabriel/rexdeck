@@ -50,6 +50,8 @@ export type Editor = {
   status(): string
   /** The line the cursor is on, from 1. */
   readonly line: number
+  /** Selects a part of a line, counted from 0, and shows it a third from the top: a match of the view's search. */
+  select(line: number, start: number, end: number): void
   /** Refuses when the file isn't the one that was opened, and then asks what to do. */
   save(): Saved
   /** For a view that wants to go on without the editor: true when nothing would be lost. Else it asks, as esc does, and
@@ -486,6 +488,13 @@ export function createEditor(opts: { path: string; text: string; mtimeMs: number
     get dirty() { return dirty() },
     get asking() { return ask !== "" },
     get line() { return lineOf(cursor) + 1 },
+    select(line, start, end) {
+      const l = Math.max(0, Math.min(lines.length - 1, line)), { length } = lines[l]!
+      moveTo(starts[l]! + Math.min(end, length))
+      anchor = starts[l]! + Math.min(start, length)
+      const at = placeOf(anchor)
+      top = walk({ line: at.line, row: at.row }, -Math.floor(size.rows / 3))
+    },
     leave() {
       if (!dirty()) return true
       ask = "close"
