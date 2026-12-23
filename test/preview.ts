@@ -24,7 +24,9 @@ for (const [name, text] of Object.entries(files)) writeFileSync(join(top, name),
 writeFileSync(join(root, "latin1.html"), Buffer.from("<meta charset=latin1><p>\xe9</p>", "latin1"))
 symlinkSync(join(top, "secret.md"), join(root, "out.md")); symlinkSync(top, join(root, "up")); symlinkSync(join(root, "plan.md"), join(root, "in.md"))
 
-const preview = await startPreview({ roots: [root, second] })
+mkdirSync(join(root, ".git")); mkdirSync(join(root, "drafts"))
+writeFileSync(join(root, ".env"), "Secret key\n"); writeFileSync(join(root, ".git", "config.md"), "# Secret\n"); writeFileSync(join(root, "drafts", "d.md"), "# Secret\n")
+const preview = await startPreview({ roots: [root, second], ignore: ["drafts"] })
 type Answer = { status: number; type: string; text: string; headers: IncomingHttpHeaders }
 /** Ask for a path exactly as it is written. */
 const ask = (path: string, { port = preview.port, method = "GET", host = "" } = {}) => new Promise<Answer>((done, fail) => {
@@ -56,6 +58,9 @@ for (const [name, type] of [["s.css", "text/css; charset=utf-8"], ["p.png", "ima
 }
 const head = await ask(plan, { method: "HEAD" })
 ok("HEAD: the same without the page", head.status === 200 && head.text === "" && Number(head.headers["content-length"]) > 1000, head)
+for (const [name, path] of [["a dotfile", `${dir}/.env`], ["a file in a dot folder", `${dir}/.git/config.md`], ["a file in an ignored folder", `${dir}/drafts/d.md`]] as const) {
+  const a = await ask(path); ok(`${name}: 404`, a.status === 404 && !/Secret/.test(a.text), [a.status, a.text.slice(0, 80)])
+}
 ok("no page passes its address on or is kept", [page, raw, html].every((a) => a.headers["referrer-policy"] === "no-referrer" && a.headers["cache-control"] === "no-store"))
 await status("a symlink to a file under the folder", 200, `${dir}/in.md`)
 await status("the server's own name, without a port", 200, plan, { host: "127.0.0.1" })

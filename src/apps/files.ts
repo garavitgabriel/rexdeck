@@ -833,7 +833,7 @@ let starting: Promise<Preview> | undefined
 /** The address of a file's page; undefined for a file outside this view's folders. The server starts with the first
  *  one, and goes with this process. */
 async function pageUrl(file: string): Promise<string | undefined> {
-  starting ??= startPreview({ roots: ROOTS, bind: CFG.preview?.bind, host: CFG.preview?.host })
+  starting ??= startPreview({ roots: ROOTS, bind: CFG.preview?.bind, host: CFG.preview?.host, ignore: CFG.ignore })
   try { state.preview = await starting } catch (e) { starting = undefined; throw e }
   return state.preview.urlOf(file)
 }

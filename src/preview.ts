@@ -22,7 +22,7 @@ export type Preview = {
   close(): Promise<void>
 }
 /** `bind` is the address to listen on (default 127.0.0.1), `host` the name in the links (default: the address). */
-export type PreviewOptions = { roots: string[]; bind?: string; host?: string }
+export type PreviewOptions = { roots: string[]; bind?: string; host?: string; ignore?: string[] }
 
 const MARKDOWN = new Set([".md", ".markdown"]), HTML = new Set([".html", ".htm"])
 const MAX = 2 * 1024 * 1024 // a longer markdown file is served as plain text: rendering it would stop the view
@@ -75,7 +75,15 @@ export function startPreview(options: PreviewOptions): Promise<Preview> {
   const find = (path: string): string | undefined => {
     try {
       const real = realpathSync.native(path)
-      const inside = options.roots.some((r) => { try { return real.startsWith(realpathSync.native(r).replace(/\/?$/, "/")) } catch { return false } })
+      // Under a folder, and no part of the path below it is one the tree hides: a dotfile (.env, .git),
+      // node_modules or a name in files.ignore. The address of one page must not open those.
+      const hidden = new Set(["node_modules", ...(options.ignore ?? [])])
+      const inside = options.roots.some((r) => {
+        try {
+          const base = realpathSync.native(r).replace(/\/?$/, "/")
+          return real.startsWith(base) && !real.slice(base.length).split("/").some((part) => part.startsWith(".") || hidden.has(part))
+        } catch { return false }
+      })
       return inside && statSync(real).isFile() ? real : undefined
     } catch { return undefined }
   }
