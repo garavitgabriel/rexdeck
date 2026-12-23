@@ -73,11 +73,12 @@ reader() { # name, keys (a printf format), two texts that must appear, args…
 reader builders-reader 'je' 'hard decline │ rejected │ 0' 'const outcome = await retry(charge, { times: 1, waitMs: 2000 })' builders
 reader hub-reader '\r' 'Regions compared' 'The monthly cost is for' hub atlas
 # Keys in the files view, one step at a time: what the screen gets after step N is $OUT/<name>.N (0: before any key).
-# A step's keys are a printf format. The view closes itself with the q sent at the end.
+# A step's keys are a printf format. The view closes with the q sent at the end; one that doesn't is stopped.
 steps() { # name, path, keys of step 1, keys of step 2…
   name=$1 path=$2; shift 2; : > "$OUT/$name.at"
   { sleep 5; for k in "$@" q; do wc -c < "$OUT/$name.raw" >> "$OUT/$name.at"; printf "$k"; sleep 2; done; } |
-    HOME="$D/home" REXDECK_CONFIG="$OUT/keys.json" REX_BIN="$OUT/rex" COLORTERM=truecolor script -q -t 0 "$OUT/$name.raw" sh -c "stty cols 160 rows 45; exec node src/cli.ts files '$path'" >/dev/null 2>&1
+    HOME="$D/home" REXDECK_CONFIG="$OUT/keys.json" REX_BIN="$OUT/rex" COLORTERM=truecolor script -q -t 0 "$OUT/$name.raw" sh -c "stty cols 160 rows 45; exec node src/cli.ts files '$path'" >/dev/null 2>&1 &
+  pid=$!; sleep $(($# * 2 + 8)); kill $pid 2>/dev/null; wait $pid 2>/dev/null
   from=0 n=0
   for to in $(cat "$OUT/$name.at"); do
     tail -c +$((from + 1)) "$OUT/$name.raw" | head -c $((to - from)) > "$OUT/$name.$n.raw"
