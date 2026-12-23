@@ -1,4 +1,4 @@
-# Pictures and a recording of the files view
+# Pictures and recordings of rexdeck
 
 The shot list for the README's pictures, for the person who presses the keys. Everything in the frame is made up: `examples/demo.sh --stage` builds a small world and opens it in a Rex session of its own. What Rex and macOS draw around it is real, so [check each frame](#check-every-frame) before you publish it.
 
@@ -7,6 +7,7 @@ The shot list for the README's pictures, for the person who presses the keys. Ev
 ```sh
 sh examples/demo.sh --stage          # builds the world, opens the session "rexdeck demo" in the background
 sh examples/demo.sh --stage --show   # the same, and goes to it in every Rex app that is connected
+sh examples/demo.sh --stage --live   # the same with one more tab, work: a real Claude Code session, on your account
 sh examples/demo.sh --stage --stop   # closes it
 ```
 
@@ -14,8 +15,27 @@ Run them from another session, never from the stage. `--stage` again gives you a
 
 | Tab | What is in it |
 |---|---|
+| `work` | Only with `--live`. On the left a real Claude Code session, `atlas`, in the made-up project `shop`. On the right the builders board, and under it the files view, following. |
 | `files` | On the left a shell in a made-up project, `shop`. On the right the files view, with `reports/weekly-signups.md` open. |
 | `boards` | The builders board, the hub `atlas` and a context view, one over the other. |
+
+### The real session
+
+It needs a sign-in of its own, once. Yours isn't used or read:
+
+```sh
+sh examples/demo.sh --stage --login
+```
+
+Go to `rexdeck demo` and follow what its pane says: your browser opens and you say yes. Then `--stage --live`. The sign-in is Claude Code's, kept in `examples/demo/claude`, which git ignores, until `--logout`; a fresh stage keeps it. Don't show that pane in a picture.
+
+What it costs: every request you type is a few small requests to Claude Haiku on your account. Nothing runs before you type.
+
+What keeps you out of its screen: a config folder of its own (none of your settings, plugins, skills or status line), `IS_DEMO`, which hides the e-mail address and the organisation, no connectors from your account, and a home that really is in `/tmp/rexdeck-demo`, so that no path has your name in it. One thing stays, and you **cover it before publishing** if you mind it: the line under `Claude Code` at the top, which has the model and may have your plan. `/clear` doesn't take it away.
+
+Don't type `/status`, `/config`, `/usage` or `/login` there while you record: they are about your account.
+
+### Before the first shot
 
 1. **For the web page shot only,** run `sh webpane/build.sh` first. `--stage` then sets `o` to open pages in the [web pane](../webpane/README.md). Without it, `o` opens your own browser, with your tabs and bookmarks in the frame.
 2. **Dark.** Choose Dark in System Settings › Appearance. The views and the charts are dark in either, and so are the README's other pictures.
@@ -34,7 +54,31 @@ For a still, press `cmd+shift+4`, then `space`, hold `option` and click the wind
 
 ## The shots
 
-The first three are the ones the README should lead with. Each starts from a fresh `--stage`, or from where the shot before it ended when that is said. Keys go to the files view: click its name line first, not its text. In a shot, `⏎` is Enter.
+The README should lead with A, B and C, in that order: a session at work, what it wrote, what it changed. They need `--stage --live`. The numbered ones need only the plain stage. Each of those starts from a fresh `--stage`, or from where the shot before it ended when that is said. Keys go to the files view: click its name line first, not its text. In a shot, `⏎` is Enter.
+
+### A to C. A real session at work · tab `work`
+
+You type, the session works, the views beside it show what happens. Click into the session, type one of these requests, `⏎`. Its words differ from take to take, so the shots say what to wait for, not what it will say.
+
+| | Type this | What the views then show |
+|---|---|---|
+| 1 | `Write a short report on lost carts, with a chart: carts saved at the first try, and with one more try.` | The board's `CHIEF` line has `atlas · working`. In the files view a chart opens, then the report, with the chart in it. The tree has both under `reports`. |
+| 2 | `Add one retry to saving the cart, with a test, and say what changed.` | `src/cart.ts` opens as it is changed, then its test, `src/cart.test.ts`. `M` and `D` show the difference. |
+| 3 | `Explain in docs/guides/coupons.md how coupons work, and link it from the docs index.` | The new page opens, then `docs/index.md` with one more link. `l` steps through its links. |
+| 4 | `Which channel grew most this week? Add a section about it to the weekly report.` | `reports/weekly-signups.md` is open already: the new section comes into the page, which stays where it is. |
+
+- **A · `docs/live-work.png`**: request 1, while the session works: its steps on the left, `atlas · working` on the board, the chart in the files view.
+- **B · `docs/live-report.png`**: the same take, when it is done: the report with its chart on the right, the session's last two sentences on the left.
+- **C · `docs/live-changes.png`**: request 2. When it is done, click the files view's name line, then `M`, the arrows to `src/cart.ts`, `D`: the diff beside the session that made it. `check the keys against ? before shooting`
+- **A recording · `docs/live.gif`**: request 1 from the first letter to the last sentence. Cut the waiting, to under a minute.
+
+While you use the files view it doesn't follow. For the next request leave the pane alone, and look for `following` in its header.
+
+The board lists builders in worktrees. This session works in the main folder, so it has no card there, only the `CHIEF` line; the cards are the stand-ins'.
+
+**Another take:** `/clear` in the session, then, from another Rex session, `sh examples/demo.sh --play --reset`. It puts the project back to how it was built.
+
+**If a step is refused:** the session may edit only the shop, and runs its commands in a sandbox without network. It doesn't ask, it says no. Type the request again in other words, or start a fresh stage.
 
 ### 1. Reading a report · `docs/files-reading.png`
 
@@ -124,9 +168,10 @@ Only when the pictures in the README are to be replaced.
 
 Look at the file at full size, not at the screen. For a recording, look at its first and last frame and at every place where something new came in.
 
-- **The window's title.** It should be `files - rexdeck demo` or `boards - rexdeck demo`.
+- **The window's title.** It should be `work - rexdeck demo`, `files - rexdeck demo` or `boards - rexdeck demo`.
+- **The session's screen**, on the live stage: the lines at its top, any path, any name it gives you, and the notices over its prompt.
 - **Rex's sidebar, tabs and session switcher.** Your other sessions and hosts are named there. The sidebar is hidden, and the switcher and the command palette never opened while recording.
-- **The names over the panes.** `shell`, `files`, `builders`, `hub`, `context`. A pane made with `v` or `o` gets a name from Rex: read it.
+- **The names over the panes.** `atlas`, `shell`, `files`, `builders`, `hub`, `context`. A pane made with `v` or `o` gets a name from Rex: read it.
 - **The menu bar and the Dock.** The clock, a calendar entry, your name, a network. They aren't in a picture of the window alone, but are in one of an area or of the screen.
 - **Notifications** in the top right corner.
 - **What you typed.** The shell has no user, host or history in it, but `ls -l`, `id` and `whoami` show who you are, and `type play` shows the real path of this folder.

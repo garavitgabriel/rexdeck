@@ -930,6 +930,40 @@ else
   ids=$(cat "$D/pids"); sh examples/demo.sh --stage --stop >/dev/null; sleep 1; left=""; for p in $ids; do kill -0 "$p" 2>/dev/null && left="$left $p"; done
   [ -n "$ids" ] && [ -z "$(stages)" ] && [ -z "$left" ] && [ ! -L /tmp/rexdeck-demo ]; is demo-stage-stop $? "still there: $(stages)$left"
 fi
+# The live stage: a tab with a Claude Code session in it. Here `claude` is a script that says it is signed in and draws where it is,
+# so this needs no account and costs nothing. Under names of its own, so a stage that is open stays as it is.
+live() { PATH="$OUT/bin:$PATH" REXDECK_DEMO_STAGE="rexdeck demo test $$" REXDECK_DEMO_AT="/tmp/rexdeck-demo-test-$$" sh examples/demo.sh "$@"; }
+liveid() { rex --autostart=false ls --json 2>/dev/null | node -p 'JSON.parse(require("node:fs").readFileSync(0, "utf8")).sessions.filter((s) => s.label === process.argv[1]).map((s) => s.session_id).join("\n")' "rexdeck demo test $$" 2>/dev/null; }
+if ! command -v rex >/dev/null 2>&1 || ! rex --autostart=false ls >/dev/null 2>&1; then echo "skip  demo-live (rex not installed, or its server isn't running)"
+else
+  # Not signed in: it says the one step, and leaves nothing behind.
+  mkdir -p "$OUT/bin" "$OUT/live"; printf '#!/bin/sh\nexit 1\n' > "$OUT/bin/claude"; chmod +x "$OUT/bin/claude"
+  said=$(live --stage --live 2>&1); [ $? = 1 ] && echo "$said" | grep -q -- "--stage --login" && [ -z "$(liveid)" ] && [ ! -e "/tmp/rexdeck-demo-test-$$" ]; is demo-live-needs-login $? "$said"
+  cat > "$OUT/bin/claude" <<'EOF'
+#!/bin/sh
+[ "$1" = auth ] && exit 0
+mkdir -p "$CLAUDE_CONFIG_DIR/sessions"
+printf '{"pid":%s,"sessionId":"00000000-0000-4000-8000-000000000016","name":"%s","cwd":"%s","status":"idle","statusUpdatedAt":%s000}' $$ "$2" "$(pwd -P)" "$(date +%s)" > "$CLAUDE_CONFIG_DIR/sessions/$$.json"
+echo "claude $* in $(pwd -P), config $CLAUDE_CONFIG_DIR, IS_DEMO=$IS_DEMO"
+exec sleep 600
+EOF
+  mkdir -p "$D/claude"; [ -e "$D/claude/.credentials.json" ]; had=$?
+  live --stage --live >/dev/null; lv=$(liveid); sleep 7
+  rex session inspect "$lv" --json | node -e 'const v = JSON.parse(require("node:fs").readFileSync(0, "utf8")); for (const w of v.windows) for (const b of w.layers[0].blocks) console.log(w.label, b.label, b.block_id)' > "$OUT/livepanes"
+  livelook() { : > "$OUT/live/names"; while read -r w l b; do rex capture -s "$lv" -b "$b" --trim > "$OUT/live/$w-$l"; rex block call -s "$lv" -b "$b" title >> "$OUT/live/names"; done < "$OUT/livepanes"; rex window ls -s "$lv" >> "$OUT/live/names"; }
+  livelook; LH=$(cd -P "$D/home" && pwd)
+  [ "$(cut -d' ' -f1,2 "$OUT/livepanes" | tr '\n' ',')" = "work atlas,work builders,work files,files shell,files files,boards builders,boards hub,boards context," ] &&
+    grep -q "CHIEF  ● atlas · idle" "$OUT/live/work-builders" && grep -q "following ~/code/shop › reports/weekly-signups.md" "$OUT/live/work-files" && tr -d '\n' < "$OUT/live/work-atlas" | grep -q "claude -n atlas in $LH/code/shop, config $LH/.claude, IS_DEMO=1"; is demo-live-tabs $? "$(cat "$OUT/livepanes" "$OUT/live/work-builders" "$OUT/live/work-atlas")"
+  # What the session writes opens in the view beside it; its chart command draws; --play --reset takes it away again.
+  before=$(GIT_CONFIG_GLOBAL=/dev/null git -C "$LH/code/shop" status --short)
+  (cd "$LH/code/shop" && PATH="$LH/.local/bin:$PATH" chart reports/carts.png "Carts saved, of 1,000" "One try=910" "One retry=982" && printf '# Fewer lost carts\n\n![Carts](carts.png)\n' > reports/carts.md); sleep 4; livelook
+  [ "$(node -e 'import("./src/image.ts").then(({ imageInfo }) => { const i = imageInfo(require("node:fs").readFileSync(process.argv[1])); console.log(i.kind, i.width) })' "$LH/code/shop/reports/carts.png")" = "png 900" ] && grep -q "following ~/code/shop › reports/carts.md" "$OUT/live/work-files" && grep -q "Fewer lost carts" "$OUT/live/work-files"; is demo-live-follows $? "$(cat "$OUT/live/work-files")"
+  leaks=$(cd "$OUT/live" && { grep -lwiF -e "$(id -un)" -e "$(hostname -s)" -- *; grep -lF -- "$HOME" *; }); [ -z "$leaks" ]; is demo-live-no-names $? "in the pane: $leaks"
+  live --play --reset >/dev/null && [ "$(GIT_CONFIG_GLOBAL=/dev/null git -C "$LH/code/shop" status --short)" = "$before" ] && [ ! -e "$LH/code/shop/reports/carts.md" ]; is demo-live-reset $? "$(git -C "$LH/code/shop" status --short)"
+  live --stage --stop >/dev/null; [ -z "$(liveid)" ] && [ ! -e "/tmp/rexdeck-demo-test-$$" ]; is demo-live-stop $? "$(liveid)"
+  # The demo's own sign-in, if the person made one, is theirs: this leaves it.
+  [ $had = 1 ] || [ -e "$D/claude/.credentials.json" ]; is demo-live-keeps-login $?
+fi
 sh examples/demo.sh --stop >/dev/null
 rm -rf "$OUT"
 exit $fail

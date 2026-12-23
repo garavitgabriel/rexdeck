@@ -1,6 +1,7 @@
 // demo-pictures.mjs — draws the made-up charts of the demo world, for demo.sh. Nothing but Node and its zlib.
 //   node examples/demo-pictures.mjs signups|retention FILE.png
 //   node examples/demo-pictures.mjs onboarding FILE.gif       24 frames: the bars grow
+//   node examples/demo-pictures.mjs bars FILE.png TITLE NAME=NUMBER…   a chart of your own; 71% for percents
 import { writeFileSync } from "node:fs"
 import { crc32, deflateSync } from "node:zlib"
 
@@ -85,6 +86,13 @@ const pictures = {
   onboarding: () => gif(Array.from({ length: FRAMES }, (_, f) => [
     chart(480, 270, 2, "HOW FAR NEW BUYERS GET", ONBOARDING, { most: 100, step: 25, unit: "%" }, (i) => 1 - (1 - Math.min(1, Math.max(0, f / (FRAMES - 1) - i * 0.14) / 0.58)) ** 3), f === FRAMES - 1 ? 200 : 8])),
 }
-const [name, file] = process.argv.slice(2)
+const [name, file, title = "", ...given] = process.argv.slice(2)
+pictures.bars = () => {
+  const rows = given.map((g) => g.match(/^(.+)=([\d.,]+)(%?)$/)).map((m) => m && [m[1].toUpperCase(), Number(m[2].replaceAll(",", "")), m[3]])
+  if (!title || !rows.length || rows.length > 8 || rows.some((r) => !r || !Number.isFinite(r[1]))) { console.error('usage: … bars FILE.png "TITLE" "NAME=NUMBER"… (one to eight; 71% for percents)'); process.exit(2) }
+  const unit = rows[0][2], top = Math.max(1, ...rows.map((r) => r[1])), ten = 10 ** Math.floor(Math.log10(top))
+  const most = unit && top <= 100 ? 100 : Math.ceil(top / ten) * ten
+  return png(chart(900, 500, 3, title.toUpperCase(), rows, { most, step: most / 5, unit }))
+}
 if (!pictures[name] || !file) { console.error(`usage: node demo-pictures.mjs ${Object.keys(pictures).join("|")} FILE`); process.exit(2) }
 writeFileSync(file, pictures[name]())

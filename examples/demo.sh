@@ -8,6 +8,10 @@
 #   sh examples/demo.sh --stage --stop   → closes that session and stops the stand-ins
 #   sh examples/demo.sh --play           → writes a few files in the shop project, some seconds apart, to film following them
 #   sh examples/demo.sh --play --reset   → puts the shop project back to how it was built
+#   sh examples/demo.sh --stage --live   → the stage with one more tab, work: a real Claude Code session in the shop project, on
+#                                          your account, beside the builders board and the files view. You type the requests
+#   sh examples/demo.sh --stage --login  → once, before that: opens Claude Code's own sign-in for the demo, in a pane
+#   sh examples/demo.sh --logout         → signs the demo out again
 #
 # What it makes (all under examples/demo/home, a fake $HOME):
 #   .claude/sessions/<pid>.json   five "live" Claude sessions (pids of sleep processes started here)
@@ -19,17 +23,21 @@
 #                                 view: reports with pictures, linked docs, code, uncommitted changes and an ignored out/
 #   config.json                   a rexdeck config pointing at all of the above
 # --stage also links /tmp/rexdeck-demo to that home while it is open: a page's address has the whole path of its file
-# in it, and the real one may have your name in it.
+# in it, and the real one may have your name in it. With --live that is no link but the home itself, and examples/demo/home
+# links to it: Claude Code shows and tells its model the real path of the folder it is in.
+# The demo's sign-in, if there is one, is Claude Code's own and stays in examples/demo/claude when the rest is made anew.
+# REXDECK_DEMO_STAGE and REXDECK_DEMO_AT give the session and that folder other names, so a test leaves an open stage alone.
 set -e
 cd "$(dirname "$0")"
 EX="$PWD"
 DEMO="$EX/demo"
 H="$DEMO/home"
+if [ -L "$H" ]; then H="$(cd "$H" 2>/dev/null && pwd -P)" || H="$DEMO/home"; fi # the live stage's
 R="$H/code/shop"
 PIDS="$DEMO/pids"
 CLI="$(cd "$EX/.." && pwd)/src/cli.ts"
-STAGE="rexdeck demo"
-AT=/tmp/rexdeck-demo
+STAGE="${REXDECK_DEMO_STAGE:-rexdeck demo}"
+AT="${REXDECK_DEMO_AT:-/tmp/rexdeck-demo}"
 export GIT_CONFIG_GLOBAL=/dev/null # no name, signature or hook of yours in the demo's commits
 
 stop() {
@@ -535,18 +543,24 @@ not_from_it() { # closing the stage ends what runs in it, and that would be this
 }
 close_stage() {
   for s in $(stages); do rex_ kill "$s" >/dev/null; done
-  if [ -L "$AT" ]; then rm -f "$AT"; fi
+  if [ -L "$AT" ]; then rm -f "$AT"
+  elif [ -f "$AT/.rexdeck-demo" ]; then
+    for i in 1 2 3 4 5; do rm -rf "$AT" 2>/dev/null; [ -e "$AT" ] || break; sleep 1; done # a session that is ending may still write
+    if [ -L "$DEMO/home" ] && [ ! -e "$DEMO/home" ]; then rm -f "$DEMO/home"; fi
+  fi
 }
 
 open_stage() { # tab "files": a shell and the files view. Tab "boards": builders, hub, context. In the background
-  mkdir -p "$DEMO/stage/bin"; T="$DEMO/stage"
+  T="$DEMO/stage" B="$DEMO/stage/bin"
   # The home the shell and the files view are in. The boards use the folder's real name, as git does, and shorten it to ~.
   home="$AT"
-  if ! ln -s "$H" "$AT" 2>/dev/null; then home="$H"; echo "couldn't make $AT: the address of a page will show the real path of this folder" >&2; fi
+  if [ -n "$live" ]; then home="$H" T="$H/.stage" B="$H/.local/bin"
+  elif ! ln -s "$H" "$AT" 2>/dev/null; then home="$H"; echo "couldn't make $AT: the address of a page will show the real path of this folder" >&2; fi
+  mkdir -p "$T" "$B"
   # What runs there gets this environment and nothing else of yours. It writes where it was by the folder's real name: a view
   # that ends after the link is gone would make a folder in its place.
-  for p in node git; do printf '#!/bin/sh\nexec "%s" "$@"\n' "$(command -v $p)" > "$T/bin/$p"; done
-  cat > "$T/bin/rex" <<EOF
+  for p in node git; do printf '#!/bin/sh\nexec "%s" "$@"\n' "$(command -v $p)" > "$B/$p"; done
+  cat > "$B/rex" <<EOF
 #!/bin/sh
 # What a view opens in a pane of its own (v, a web page) belongs to the demo too.
 rex="$(command -v "${REX_BIN:-rex}")"
@@ -562,15 +576,15 @@ EOF
 home="\$1"; shift
 cd "\$home/code/shop" || exit 1
 exec /usr/bin/env -i HOME="\$home" PWD="\$home/code/shop" USER=demo LOGNAME=demo SHELL=/bin/sh LANG=en_US.UTF-8 TMPDIR="\${TMPDIR:-/tmp}" \\
-  PATH="$T/bin:/usr/bin:/bin:/usr/sbin:/sbin" TERM="\$TERM" COLORTERM="\$COLORTERM" TERM_PROGRAM="\$TERM_PROGRAM" TERM_PROGRAM_VERSION="\$TERM_PROGRAM_VERSION" \\
-  REX_SERVER="\$REX_SERVER" REX_BLOCK="\$REX_BLOCK" REX_BIN="$T/bin/rex" REXDECK_FROM="\$REXDECK_FROM" REXDECK_CONFIG="$T/config.json" \\
+  PATH="$B:/usr/bin:/bin:/usr/sbin:/sbin" TERM="\$TERM" COLORTERM="\$COLORTERM" TERM_PROGRAM="\$TERM_PROGRAM" TERM_PROGRAM_VERSION="\$TERM_PROGRAM_VERSION" \\
+  REX_SERVER="\$REX_SERVER" REX_BLOCK="\$REX_BLOCK" REX_BIN="$B/rex" REXDECK_FROM="\$REXDECK_FROM" REXDECK_CONFIG="$T/config.json" \\
   XDG_STATE_HOME="$H/.local/state" GIT_CONFIG_GLOBAL=/dev/null ENV="$T/shellrc" BASH_SILENCE_DEPRECATION_WARNING=1 "\$@"
 EOF
-  chmod +x "$T/on" "$T"/bin/*
+  chmod +x "$T/on" "$B"/*
   cat > "$T/shellrc" <<EOF
 PS1='shop $ '
 set +o history 2>/dev/null
-play() { sh "$EX/demo.sh" --play "\$@"; }
+play() { REXDECK_DEMO_STAGE="$STAGE" REXDECK_DEMO_AT="$AT" sh "$EX/demo.sh" --play "\$@"; }
 EOF
   # The demo's config, with the web pane for o when it is built here. Its page starts at the window's edge: the sidebar is hidden.
   node -e 'const [from, to, pane] = process.argv.slice(1), fs = require("node:fs"), c = JSON.parse(fs.readFileSync(from, "utf8"))
@@ -578,10 +592,16 @@ EOF
     fs.writeFileSync(to, JSON.stringify(c, null, 2))' "$DEMO/config.json" "$T/config.json" "$(dirname "$CLI")/../webpane/build/rexdeck-webpane"
 
   shop="$home/code/shop"
-  made=$(rex_ new "$STAGE" --window files --shell=none --json -- "$T/on" "$home" /bin/sh -i)
-  s=$(echo "$made" | pick .session_id) shell=$(echo "$made" | pick '.initial_windows[0].block_ids[0]')
-  rex_ block rename -s "$s" "$shell" shell >/dev/null
   view() { rex_ "$@" | pick '.block_ids[0]'; }
+  if [ -n "$login" ]; then open_login; return; fi
+  if [ -n "$live" ]; then
+    open_work
+    shell=$(view window new files -s "$s" --focus=false --shell=none --json -- "$T/on" "$home" /bin/sh -i)
+  else
+    made=$(rex_ new "$STAGE" --window files --shell=none --json -- "$T/on" "$home" /bin/sh -i)
+    s=$(echo "$made" | pick .session_id) shell=$(echo "$made" | pick '.initial_windows[0].block_ids[0]')
+  fi
+  rex_ block rename -s "$s" "$shell" shell >/dev/null
   files=$(view split -s "$s" -b "$shell" --split=right --ratio 66 --label files --shell=none --env "REXDECK_FROM=$shell" --json -- "$T/on" "$home" node "$CLI" files "$shop" --open "$shop/reports/weekly-signups.md")
   # One over the other: under 110 columns the first two lose the side by side parts they have in the README's pictures.
   builders=$(view window new boards -s "$s" --focus=false --shell=none --json -- "$T/on" "$H" node "$CLI" builders)
@@ -590,8 +610,126 @@ EOF
   context=$(view split -s "$s" -b "$hub" --split=below --ratio 50 --label context --focus=false --shell=none --json -- "$T/on" "$H" node "$CLI" context "$DOCS_SESSION")
   # Until it is on a screen a pane has 80 columns, whatever its share. Give each what it has in a window of 1600 by 1000.
   for p in "$shell 66 56" "$files 130 56" "$builders 198 16" "$hub 198 18" "$context 198 18"; do
-    set -- $p; rex_ block call -s "$s" -b "$1" resize "{\"columns\":$2,\"rows\":$3}" >/dev/null || true
+    set -- $p; size "$@"
   done
+}
+size() { rex_ block call -s "$s" -b "$1" resize "{\"columns\":$2,\"rows\":$3}" >/dev/null || true; } # block, columns, rows
+
+# ── the live stage: Claude Code itself, in the demo's home ──────────────────────────────────
+live_home() { # the world is made in $AT itself, so that no path a session sees or prints has your name in it
+  mkdir -m 700 "$AT" 2>/dev/null || { echo "$AT is there already and isn't this demo's: move it away, or close the stage it belongs to" >&2; exit 1; }
+  : > "$AT/.rexdeck-demo"
+  H="$(cd "$AT" && pwd -P)" R="$H/code/shop"
+  ln -s "$H" "$DEMO/home"
+  # Claude Code's folder for the demo. Only its sign-in and its .claude.json outlive a stage; neither is read here.
+  mkdir -p -m 700 "$DEMO/claude"
+  find "$DEMO/claude" -mindepth 1 -maxdepth 1 ! -name .credentials.json ! -name .claude.json -exec rm -rf {} +
+  ln -s "$DEMO/claude" "$H/.claude"
+  # The shop is a folder this script made: Claude Code need not ask whether you trust it. It writes this same line when you say yes.
+  # Before the first `claude`, which makes this file if there is none.
+  if [ ! -f "$DEMO/claude/.claude.json" ]; then printf '{ "installMethod": "native", "projects": { "%s": { "hasTrustDialogAccepted": true } } }\n' "$H/code/shop" > "$DEMO/claude/.claude.json"; fi
+}
+claude_command() { # `claude` on the stage: with a folder of its own, and nothing of yours on its screen
+  mkdir -p "$H/.local/bin" "$H/.local/lib"
+  real="$(command -v claude || true)"
+  if [ -z "$real" ]; then rm -rf "$AT"; rm -f "$DEMO/home"; echo "claude isn't on the PATH: the live stage needs Claude Code" >&2; exit 1; fi
+  cat > "$H/.local/bin/claude" <<EOF
+#!/bin/sh
+export CLAUDE_CONFIG_DIR="$H/.claude" SHELL=/bin/bash IS_DEMO=1 DISABLE_AUTOUPDATER=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
+exec "$real" "\$@"
+EOF
+  chmod +x "$H/.local/bin/claude"
+}
+claude_settings() { # what the demo's sessions may do: read and edit the shop and run commands in a sandbox without network
+  H="$H" DEMO="$DEMO" YOURS="$HOME" node -e 'const fs = require("node:fs"), path = require("node:path"), { H, DEMO, YOURS } = process.env
+    const write = (f, v) => fs.writeFileSync(f, JSON.stringify(v, null, 2) + "\n"), dir = H + "/.claude"
+    const places = [H + "/code"]
+    write(dir + "/settings.json", {
+      model: "claude-haiku-5-5", theme: "dark",
+      statusLine: { type: "command", command: "echo shop" },
+      spinnerTipsEnabled: false, autoMemoryEnabled: false, disableAgentView: true, disableRemoteControl: true,
+      disableClaudeAiConnectors: true, syncClaudeAiSkills: false, syncClaudeAiPlugins: false,
+      permissions: {
+        defaultMode: "dontAsk",
+        allow: ["Read(~/code/**)", "Edit(~/code/**)"],
+        deny: ["WebFetch", "WebSearch", "Agent", "Read(~/.claude/**)", ...["rex", "claude", "whoami", "id", "hostname", "env", "printenv", "ls -l"].map((c) => `Bash(${c} *)`)],
+        additionalDirectories: places,
+        blockReadsOutsideWorkingDirectories: true, blockWritesOutsideWorkingDirectories: true,
+      },
+      sandbox: {
+        enabled: true, failIfUnavailable: true, autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false,
+        network: { allowedDomains: [], strictAllowlist: true },
+        filesystem: { allowWrite: places, denyRead: [YOURS], allowRead: [path.dirname(path.dirname(fs.realpathSync(process.execPath))), DEMO + "/claude/shell-snapshots"] },
+      },
+    })'
+}
+claude_md() { # in the repo: what the shop is
+  cat > CLAUDE.md <<'EOF'
+# shop
+
+A small made-up shop: a cart, a checkout and a weekly report. TypeScript that Node runs as it is; no packages, no network.
+
+- `src/`: the cart, the prices, the coupons, and two Python scripts. A test sits beside its file, `src/cart.test.ts`: `node --test src/cart.test.ts`.
+- `docs/`: how it works, starting at `docs/index.md`.
+- `reports/`: reports in markdown, each with its chart beside it. `reports/weekly-signups.md` is a good example.
+
+## How to work here
+
+- Say little: one short sentence before a step, two at the end.
+- Write paths from the project, `reports/weekly-signups.md`, never in full.
+- Use Read, Write and Edit for files.
+- Don't commit, unless you are asked to.
+
+## A report
+
+Draw its chart first: `chart reports/<name>.png "Title" "Name=412" "Other name=268"` (one to eight bars; `71%` for percents).
+Then write `reports/<name>.md`: a title, one sentence with the result, the chart as `![Title](<name>.png)`, a small table, what it
+means. Under 30 lines.
+
+## Numbers
+
+All made up, and all there are.
+
+- Signups by channel, week 6: in `reports/weekly-signups.md`.
+- Carts, of 1,000: 910 are saved at the first try. One more try saves 72 of the other 90.
+- Declined cards, of 1,000 checkouts: 110. One retry saves 55 of them.
+EOF
+}
+chart_command() { # for the session: `chart FILE.png "Title" "Name=Number"…`
+  cp "$EX/demo-pictures.mjs" "$H/.local/lib/pictures.mjs"
+  printf '#!/bin/sh\nexec node "%s" bars "$@"\n' "$H/.local/lib/pictures.mjs" > "$H/.local/bin/chart"
+  chmod +x "$H/.local/bin/chart"
+}
+open_work() { # tab "work": the session, and beside it the builders board over the files view, which follows
+  made=$(rex_ new "$STAGE" --window work --shell=none --json -- "$T/on" "$home" claude -n atlas)
+  s=$(echo "$made" | pick .session_id) chief=$(echo "$made" | pick '.initial_windows[0].block_ids[0]')
+  size "$chief" 78 56
+  rex_ block rename -s "$s" "$chief" atlas >/dev/null
+  board=$(view split -s "$s" -b "$chief" --split=right --ratio 60 --label builders --focus=false --shell=none --json -- "$T/on" "$home" node "$CLI" builders --every 5)
+  follow=$(view split -s "$s" -b "$board" --split=below --ratio 60 --label files --focus=false --shell=none --env "REXDECK_FROM=$chief" --json -- "$T/on" "$home" node "$CLI" files "$shop" --follow --open "$shop/reports/weekly-signups.md")
+  size "$board" 118 22; size "$follow" 118 33
+}
+open_login() { # one pane with Claude Code's own sign-in. Nothing here reads what it keeps
+  cat > "$T/sign-in" <<'EOF'
+#!/bin/sh
+echo "Signing the demo in to Claude Code. This is Claude Code's own sign-in: your browser opens, you say yes there."
+echo "If it gives you a code, paste it here. The demo's sessions then use your account; your own sign-in stays as it is."
+echo
+claude auth login
+echo
+if claude auth status >/dev/null 2>&1; then echo "Done. Next, in another session:  sh examples/demo.sh --stage --live"; else echo "Not signed in. To try again:  sh examples/demo.sh --stage --login"; fi
+exec sleep 86400
+EOF
+  made=$(rex_ new "$STAGE" --window "sign in" --shell=none --json -- "$T/on" "$home" /bin/sh "$T/sign-in")
+  s=$(echo "$made" | pick .session_id)
+}
+logout() {
+  made=""
+  if [ ! -f "$AT/.rexdeck-demo" ]; then live_home; made=1; fi
+  claude_command
+  "$H/.local/bin/claude" auth logout || true
+  if [ -n "$made" ]; then rm -rf "$AT"; rm -f "$DEMO/home"; fi
+  rm -rf "$DEMO/claude"
 }
 
 show_stage() { # in every Rex app that is connected
@@ -600,18 +738,29 @@ show_stage() { # in every Rex app that is connected
   done
 }
 
-on_stage="" show="" end="" replay="" reset=""
+on_stage="" show="" end="" replay="" reset="" live="" login="" out=""
 for a in "$@"; do
   case "$a" in
     --stage) on_stage=1 ;; --show) show=1 ;; --stop) end=1 ;; --play) replay=1 ;; --reset) reset=1 ;;
-    *) echo "demo.sh: $a? It takes --stage [--show], --play [--reset], --stop or nothing" >&2; exit 2 ;;
+    --live) live=1 ;; --login) login=1 live=1 ;; --logout) out=1 ;;
+    *) echo "demo.sh: $a? It takes --stage [--live | --login] [--show], --play [--reset], --logout, --stop or nothing" >&2; exit 2 ;;
   esac
 done
+if [ -n "$live" ] && [ -z "$on_stage" ]; then echo "demo.sh: --live and --login go with --stage" >&2; exit 2; fi
 
 if [ -n "$end" ]; then
   if [ -n "$on_stage" ] && command -v "${REX_BIN:-rex}" >/dev/null 2>&1; then not_from_it; close_stage; echo "the stage is closed"; fi
   stop
   echo "demo sessions stopped (the files under examples/demo stay; delete the folder any time)"
+  exit 0
+fi
+if [ -n "$out" ]; then
+  if [ -n "$(stages)" ]; then echo "close the stage first: sh examples/demo.sh --stage --stop" >&2; exit 1; fi
+  mkdir -p "$DEMO"; if [ -L "$DEMO/home" ] && [ ! -e "$DEMO/home" ]; then rm -f "$DEMO/home"; fi
+  if [ -e "$DEMO/home" ]; then mv "$DEMO/home" "$DEMO/home.kept"; fi
+  logout
+  if [ -e "$DEMO/home.kept" ]; then mv "$DEMO/home.kept" "$DEMO/home"; fi
+  echo "the demo is signed out"
   exit 0
 fi
 if [ -n "$replay" ]; then
@@ -625,7 +774,17 @@ if [ -n "$on_stage" ]; then
 fi
 
 stop
-rm -rf "$DEMO"
+mkdir -p "$DEMO"
+find "$DEMO" -mindepth 1 -maxdepth 1 ! -name claude -exec rm -rf {} + # claude: the demo's sign-in
+H="$DEMO/home" R="$DEMO/home/code/shop" HUB=atlas
+if [ -n "$live" ]; then
+  live_home; claude_command; HUB="daily hub" # here a real session is called atlas
+  if [ -z "$login" ] && ! "$H/.local/bin/claude" auth status >/dev/null 2>&1; then
+    rm -rf "$AT"; rm -f "$DEMO/home"
+    echo "the demo isn't signed in to Claude Code. Once:  sh examples/demo.sh --stage --login" >&2
+    exit 1
+  fi
+fi
 mkdir -p "$H/.claude/sessions" "$H/.claude/.ctx" "$H/.claude/projects" "$H/notes/returns" "$H/notes/hub" "$H/code"
 
 # ── live sessions: each is a sleep process whose pid goes in a session file ─────────────────
@@ -688,6 +847,7 @@ launch: git worktree add ../shop-wt/r1-03-receipts -b r1/03-receipts && cd ../sh
 - A receipt email is sent in the checkout test.
 EOF
   git add . && git commit -qm "init shop + r1 packets"
+  if [ -n "$live" ]; then claude_md; fi
   shop_files && git add . && git commit -qm "docs, the weekly report and prices"
   git rev-parse HEAD > "$DEMO/start"
   # r1-01: launched, committed, returned with questions.
@@ -771,7 +931,7 @@ EOF
 echo "status: drafted" > "$H/notes/hub/relay-$(date +%F)-0900.md"
 
 # ── Claude session files, context files and transcripts (JSON, so Node writes them) ─────────
-H="$H" R="$R" P_ATLAS=$P_ATLAS P_API=$P_API P_DOCS=$P_DOCS P_SEARCH=$P_SEARCH P_LINT=$P_LINT node --input-type=module <<'JS'
+H="$H" R="$R" HUB="$HUB" P_ATLAS=$P_ATLAS P_API=$P_API P_DOCS=$P_DOCS P_SEARCH=$P_SEARCH P_LINT=$P_LINT node --input-type=module <<'JS'
 import { mkdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 const { H, R } = process.env
@@ -779,7 +939,7 @@ const now = Date.now()
 const iso = (minAgo) => new Date(now - minAgo * 60e3).toISOString()
 const slug = (p) => p.replace(/[^a-zA-Z0-9]/g, "-")
 const sessions = [
-  { pid: +process.env.P_ATLAS, id: "a7f3c2e1-0000-4000-8000-000000000001", name: "atlas", cwd: join(H, "notes"), status: "idle", pct: 41 },
+  { pid: +process.env.P_ATLAS, id: "a7f3c2e1-0000-4000-8000-000000000001", name: process.env.HUB, cwd: join(H, "notes"), status: "idle", pct: 41 },
   { pid: +process.env.P_API, id: "b2d4e6f8-0000-4000-8000-000000000002", name: "api rate limits", cwd: join(H, "code/api"), status: "waiting", waitingFor: "permission to run npm publish", pct: 63 },
   { pid: +process.env.P_DOCS, id: "c3e5a7b9-0000-4000-8000-000000000003", name: "docs site", cwd: join(H, "code/docs"), status: "busy", pct: 47 },
   { pid: +process.env.P_SEARCH, id: "d4f6b8c0-0000-4000-8000-000000000004", name: "shop r1-02 builder", cwd: join(H, "code/shop-wt/r1-02-search-index"), status: "busy", pct: 35 },
@@ -827,7 +987,7 @@ for (let i = 0; i < 30; i++) {
 }
 docs.push({ tool: "Bash", input: { command: "npm run build && npm run check-links" }, result: 14, grow: 6000 })
 docs.push({ say: "Multi-word queries now match all terms; quoted phrases stay together. Tests pass.", grow: 900 })
-for (const s of sessions.filter((s) => s.name !== "atlas")) {
+for (const s of sessions.filter((s) => s !== sessions[0])) {
   const rows = s.name === "docs site" ? transcript(s.id, "Fix docs site search", docs)
     : transcript(s.id, s.name, [{ grow: 30000, say: "Starting." }, { user: "Go." }, { tool: "Read", input: { file_path: "src/index.ts" }, result: 2 }, { tool: "Bash", input: { command: "npm test" }, result: 1 }])
   w(join(H, ".claude/projects", slug(s.cwd), `${s.id}.jsonl`), jsonl(rows))
@@ -892,7 +1052,7 @@ cat > "$DEMO/config.json" <<EOF
   "hubs": {
     "atlas": {
       "label": "Atlas",
-      "sessionMatch": "^atlas$",
+      "sessionMatch": "^$HUB$",
       "state": { "kind": "kv", "path": "$H/notes/hub/state.txt" },
       "tasks": { "kind": "pipe", "path": "$H/notes/backlog.md", "waitingStatuses": ["waiting"], "activeStatuses": ["doing", "handed-off"], "yourOwner": "you", "yourStatuses": ["open"] },
       "relays": { "dir": "$H/notes/hub", "glob": "relay-*.md" },
@@ -906,8 +1066,23 @@ EOF
 
 DOCS_SESSION=c3e5a7b9-0000-4000-8000-000000000003
 if [ -n "$on_stage" ]; then
+  if [ -n "$live" ]; then claude_settings; chart_command; fi
   open_stage
   if [ -n "$show" ]; then show_stage; fi
+  if [ -n "$login" ]; then
+    echo "one step for you: go to the session \"$STAGE\" in Rex and follow what its pane says. It is Claude Code's own sign-in, for the demo alone."
+    echo "then:                sh examples/demo.sh --stage --live"
+    echo "to sign it out:      sh examples/demo.sh --stage --stop, then sh examples/demo.sh --logout"
+    exit 0
+  fi
+  if [ -n "$live" ]; then
+    echo "the live stage is set: session \"$STAGE\" in Rex, with the tabs work, files and boards (docs/recording.md has the shots)"
+    echo
+    echo "ask for something:   type it to the session in the tab work (docs/recording.md has requests to type)"
+    echo "again, from the top: /clear there, then sh examples/demo.sh --play --reset"
+    echo "close it:            sh examples/demo.sh --stage --stop"
+    exit 0
+  fi
   echo "the stage is set: session \"$STAGE\" in Rex, with the tabs files and boards (docs/recording.md has the shots)"
   echo
   if [ -z "$show" ]; then echo "go to it:            pick it in Rex's list of sessions, or --stage --show"; fi
