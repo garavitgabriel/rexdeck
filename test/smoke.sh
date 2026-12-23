@@ -631,7 +631,7 @@ live() { # name, columns, folder, what follows "files", step 1… A step that st
   name=$1 cols=$2 dir=$3 args=$4; shift 4; : > "$OUT/$name.at"; : > "$OUT/$name.raw"
   { sleep 4; for k in "$@" q; do wc -c < "$OUT/$name.raw" >> "$OUT/$name.at"
       case "$k" in !*) (cd "$dir" && eval "${k#!}") >/dev/null 2>&1 ;; *) printf "$k" ;; esac; sleep 2; done; } |
-    (cd "$dir" && env -u REXDECK_FROM PATH="$OUT/bin:$PATH" HOME="$OUT/live" XDG_STATE_HOME="$OUT/live-state" REXDECK_CONFIG="$OUT/live.json" REX_BIN="$OUT/rex" COLORTERM=truecolor script -q -t 0 "$OUT/$name.raw" sh -c "stty cols $cols rows 30; exec node '$REPO/src/cli.ts' files $args --smoke-$$"; : > "$OUT/$name.done") >/dev/null 2>&1 &
+    (cd "$dir" && env -u REXDECK_FROM PATH="$OUT/bin:$PATH" HOME="$OUT/live" XDG_STATE_HOME="$OUT/live-state" REXDECK_CONFIG="$OUT/live.json" REX_BIN="$OUT/rex" COLORTERM=truecolor script -q -t 0 "$OUT/$name.raw" sh -c "stty cols $cols rows 30; ${during:-:} & exec node '$REPO/src/cli.ts' files $args --smoke-$$"; : > "$OUT/$name.done") >/dev/null 2>&1 &
   pid=$! n=0; while [ ! -e "$OUT/$name.done" ] && [ $n -lt 90 ]; do sleep 1; n=$((n + 1)); done; pkill -f -- "--smoke-$$" 2>/dev/null; kill $pid 2>/dev/null; wait $pid 2>/dev/null
   from=0 n=0; for to in $(cat "$OUT/$name.at"); do head -c "$to" "$OUT/$name.raw" > "$OUT/$name.$n.all"; tail -c +$((from + 1)) "$OUT/$name.$n.all" > "$OUT/$name.$n.raw"; from=$to n=$((n + 1)); done
 }
@@ -680,6 +680,10 @@ onscreen "$OUT/grows140.2.all" "$top" && footer grows140.2.all | grep -q ' new: 
 onscreen "$OUT/grows140.7.all" "entry 92"; is follow-end $? "$(footer grows140.7.all)"
 live follow80 80 "$V" "--follow" "!printf '# Small\n\nIn a small pane.\n' > docs/small.md"
 onscreen "$OUT/follow80.0.all" " FILES  following 1/2 " && onscreen "$OUT/follow80.1.all" " FILES  following 2/2 " && onscreen "$OUT/follow80.1.all" "In a small pane."; is follow-narrow $? "$(node "$OUT/page.mjs" screen "$OUT/follow80.1.all")"
+# The checks up to image-resize are of a picture that is opened alone, and count its rows of half blocks: for them the pages show
+# theirs as text. What the pages draw has its own checks after that, with the config as it was.
+cp "$D/config.json" "$OUT/demo.config"
+node -e 'const fs = require("node:fs"), f = process.argv[1], c = JSON.parse(fs.readFileSync(f, "utf8")); c.files = { ...c.files, inlineImages: false }; fs.writeFileSync(f, JSON.stringify(c, null, 2))' "$D/config.json"
 # Pictures. Under script no terminal answers the question about graphics, so they are drawn in half blocks.
 node test/image.ts || fail=1 # what a file is, how large it is drawn and its pixels: a line of its own for each case
 mkdir -p "$OUT/pics" "$OUT/few"; rm -f "$OUT"/clip.*; P=$(cd "$OUT/pics" && pwd -P); cp test/fixtures/images/* "$P/"; NODE=$(command -v node)
@@ -726,6 +730,48 @@ node "$OUT/page.mjs" tree "$OUT/list.0.all" | grep -q '▦ chart.png' && ! node 
 # In a pane that gets smaller it is drawn again, to fit: nine rows are left between the header and the footer, seven of them for it.
 during="(sleep 5; stty cols 100 rows 12 </dev/tty)"; shot small 120 chart.png ''; during=""
 [ "$(blocks small.0.all)" = 10 ] && [ "$(blocks small.1.all)" = 7 ] && onscreen "$OUT/small.1.all" "chart.png · PNG · 32×20"; is image-resize $? "$(blocks small.0.all) rows, then $(blocks small.1.all)"
+cp "$OUT/demo.config" "$D/config.json"
+# Pictures in a page: each over its text, between what stands before and after it. The fixtures are 32 by 20 pixels: 32 columns, and 10 rows of half blocks.
+mkdir -p "$OUT/inline/sub"; N=$(cd "$OUT/inline" && pwd -P); cp test/fixtures/images/* "$N/"; cp test/fixtures/images/chart.png "$N/sub/in the sub.png"
+{ printf '# Shots\n\nBefore it.\n![A bar chart](chart.png "title")\nAfter it.\n\n- [![Spinning](spin.gif)](https://example.com/)\n\n![[sub/in the sub.png]]\n\n'; printf '![Far away](https://example.com/far.png)\n\n![Lost](lost.png) ![Drawn](logo.svg)\n\nWords and ![a small one](chart.png) in a line.\n\n'
+  n=1; while [ $n -le 40 ]; do echo "- line $n"; n=$((n + 1)); done; } > "$N/shots.md"; printf '# Plain\n\nNo picture.\n' > "$N/zplain.md"
+part() { node "$OUT/page.mjs" screen "$OUT/$1" | sed 's/^[^│]*│//' | tail -n +3 | sed '$d'; } # the page side of a capture, without header and footer
+outside() { node "$OUT/page.mjs" screen "$OUT/$1" | sed -n '1,2p;$p' | grep -cE '▀|▄|█'; } # how many of the header's two rows and the footer have half blocks
+echo '{}' > "$OUT/live.json"; rm -f "$OUT"/clip.*
+live inline120 120 "$N" "shots.md" jjjjjjjjj '' d g i '\033' '/zplain\r' b r r "!rm chart.png"
+part inline120.0.all > "$OUT/inline.0"; part inline120.1.all > "$OUT/inline.1"
+awk '/Before it/ { a = NR } /[▀▄█]/ && !p { p = NR } /^  A bar chart$/ { c = NR } /After it/ { b = NR } END { exit !(a && a < p && c == p + 10 && c < b) }' "$OUT/inline.0"; is inline-between $? "$(cat "$OUT/inline.0")"
+grep -qE '^  • [▀▄█]{32}$' "$OUT/inline.0" && grep -qx '    Spinning' "$OUT/inline.1" && part inline120.3.all | grep -qx '  in the sub.png'; is inline-in-link-and-list $? "$(cat "$OUT/inline.1")"
+# Nine rows down, the first five of the picture are gone: what is left is its last five, from the page's first row on, and nothing of it over that.
+sed -n '10,14p' "$OUT/inline.0" > "$OUT/inline.want"; [ "$(grep -cE '[▀▄█]' "$OUT/inline.want")" = 5 ] && sed -n '1,5p' "$OUT/inline.1" | cmp -s - "$OUT/inline.want" && [ "$(sed -n 6p "$OUT/inline.1")" = "  A bar chart" ] && [ "$(outside inline120.0.all) $(outside inline120.1.all) $(outside inline120.3.all)" = "0 0 0" ]; is inline-cropped $? "$(node "$OUT/page.mjs" screen "$OUT/inline120.1.all")"
+! grep -qE '▀|▄|█' "$OUT/inline120.2.raw"; is inline-gif-still $?
+# The first frame has a box where the picture comes, and the text under it doesn't move: it is sent once.
+grep -qaF 'loading…' "$OUT/inline120.0.all" && ! onscreen "$OUT/inline120.0.all" 'loading…' && [ "$(grep -aoF 'A bar chart' "$OUT/inline120.0.all" | wc -l | tr -d ' ')" = 1 ]; is inline-placeholder $?
+onscreen "$OUT/inline120.3.all" "[image: Far away] (remote image, o opens the page)"; is inline-remote $? "$(part inline120.3.all)"
+onscreen "$OUT/inline120.3.all" "[image: Lost] (not there) [image: Drawn] (an SVG, o opens the page)" && onscreen "$OUT/inline120.3.all" "Words and [image: a small one] in a line."; is inline-as-text $? "$(part inline120.3.all)"
+[ "$(blocks inline120.5.all)" = 0 ] && onscreen "$OUT/inline120.5.all" "IMAGES · " && part inline120.6.all | cmp -s - "$OUT/inline.0"; is inline-under-list $? "$(blocks inline120.5.all) rows of half blocks"
+onscreen "$OUT/inline120.7.all" "No picture." && [ "$(blocks inline120.7.all)" = 0 ] && part inline120.8.all | cmp -s - "$OUT/inline.0"; is inline-leaves-nothing $? "$(blocks inline120.7.all) rows of half blocks"
+[ "$(blocks inline120.9.all)" = 0 ] && onscreen "$OUT/inline120.9.all" '![A bar chart](chart.png "title")' && part inline120.10.all | cmp -s - "$OUT/inline.0"; is inline-raw $?
+onscreen "$OUT/inline120.11.all" "[image: A bar chart] (not there)"; is inline-file-gone $? "$(part inline120.11.all)"
+cp test/fixtures/images/chart.png "$N/"
+# A drag over a picture, and one that starts inside it: its text is what is copied, once.
+G="$OUT/inline120.0.all"; under=$(at "$G" "A bar chart"); mid="$((${under%;*} + 3));$((${under#*;} - 4))"; end=$(at "$G" "After it." end)
+live inline-drag 120 "$N" "shots.md" "$(drag "$(at "$G" "Before it.")" "$mid" "$end")" "$(drag "$mid" "$under" "$end")"
+printf 'Before it.\n\nA bar chart\n\nAfter it.' | cmp -s - "$OUT/clip.1" && printf 'A bar chart\n\nAfter it.' | cmp -s - "$OUT/clip.2"; is inline-drag $? "$(cat "$OUT/clip.1" "$OUT/clip.2")"
+[ "$(blocks inline-drag.1.all)" = "$(blocks inline120.0.all)" ]; is inline-drag-draws $? "$(blocks inline-drag.1.all) rows of half blocks"
+# In a pane that gets lower and narrower, 40% of its height is left; files.inlineImages.maxRows is another limit, and false leaves the text.
+during="(sleep 5; stty cols 70 rows 16 </dev/tty)"; live inline-small 120 "$N" "shots.md" ''; during=""
+rows1() { node "$OUT/page.mjs" screen "$OUT/$1" | awk '/[▀▄█]/ { n++ } /A bar chart/ { print n + 0; exit }'; } # the rows of the first picture
+[ "$(rows1 inline-small.0.all)" = 10 ] && [ "$(rows1 inline-small.1.all)" = 5 ]; is inline-resize $? "$(rows1 inline-small.0.all) rows, then $(rows1 inline-small.1.all)"
+echo '{ "files": { "inlineImages": { "maxRows": 4 } } }' > "$OUT/live.json"; live inline-rows 120 "$N" "shots.md"
+[ "$(rows1 inline-rows.0.all)" = 4 ]; is inline-max-rows $? "$(rows1 inline-rows.0.all)"
+echo '{ "files": { "inlineImages": false } }' > "$OUT/live.json"; live inline-off 120 "$N" "shots.md"
+[ "$(blocks inline-off.0.all)" = 0 ] && onscreen "$OUT/inline-off.0.all" "Before it. [image: A bar chart] After it." && onscreen "$OUT/inline-off.0.all" "[image: Far away]" && ! onscreen "$OUT/inline-off.0.all" "remote image"; is inline-off $? "$(part inline-off.0.all)"
+# Followed from a page to a picture and back to that page, which changed meanwhile: it isn't the one from before.
+echo '{}' > "$OUT/live.json"; live again120 120 "$N" "--follow" "!printf '# One\n\nThe first text.\n' > run.md" "!cp spin.gif sub/new.gif" "!printf '# Two\n\nThe second text.\n' > run.md" "!printf '# Three\n\n![Not here yet](sub/late.png)\n' > run.md" "!cp chart.png sub/late.png"
+onscreen "$OUT/again120.1.all" "The first text." && onscreen "$OUT/again120.2.all" "new.gif · GIF" && onscreen "$OUT/again120.3.all" "The second text."; is follow-picture-and-back $? "$(node "$OUT/page.mjs" screen "$OUT/again120.3.all")"
+# A picture of the open page that is written comes into the page, which stays.
+onscreen "$OUT/again120.4.all" "[image: Not here yet] (not there)" && onscreen "$OUT/again120.5.all" "Three" && [ "$(blocks again120.5.all)" = 10 ] && ! onscreen "$OUT/again120.5.all" "late.png · PNG"; is follow-picture-in-page $? "$(node "$OUT/page.mjs" screen "$OUT/again120.5.all")"
 files image-recent "--recent test/fixtures/images" "+chart.png" "+spin.gif" "+logo.svg" "+photo.jpg"
 if command -v rex >/dev/null 2>&1; then view agents "agents" agents; else echo "skip  agents (rex not installed)"; fi
 sh examples/demo.sh --stop >/dev/null

@@ -5,7 +5,7 @@
 // last part runs when this file is started as a worker thread: reading, decoding and scaling a picture takes long enough
 // that the view would stop answering keys.
 import { spawnSync } from "node:child_process"
-import { mkdirSync, readFileSync, rmSync } from "node:fs"
+import { closeSync, mkdirSync, openSync, readFileSync, readSync, rmSync } from "node:fs"
 import { join } from "node:path"
 import { isMainThread, parentPort, threadId, workerData } from "node:worker_threads"
 import { constants, inflateSync } from "node:zlib"
@@ -32,6 +32,14 @@ export function imageInfo(bytes: Uint8Array): ImageInfo {
     if (info) return info.width > 0 && info.height > 0 ? { kind: info.kind, width: info.width, height: info.height, frames: info.frames, loop: info.loop } : UNKNOWN
     return svgInfo(bytes) ?? UNKNOWN
   } catch { return UNKNOWN } // a read past the end
+}
+
+/** The same from a file's first bytes, for its size: quick, also for a large file. The frames of a GIF aren't all counted. */
+export function imageHead(path: string): ImageInfo {
+  try {
+    const fd = openSync(path, "r"), head = Buffer.alloc(256 << 10)
+    try { return imageInfo(head.subarray(0, readSync(fd, head))) } finally { closeSync(fd) }
+  } catch { return UNKNOWN }
 }
 
 function* pngChunks(b: Uint8Array): Generator<{ type: string; data: Uint8Array }> {
@@ -409,8 +417,9 @@ export function decodeBmp(b: Uint8Array): Pixels {
 }
 
 // ── the worker ───────────────────────────────────────────────────────────────────────────
-/** To the worker: read this file, or draw a part of the one it read last. `key` comes back with what was drawn. */
-export type ToWorker = { open: string; dir: string } | { draw: string; part: Part; out: Size }
+/** To the worker: read this file, or draw a part of the one it read last, of an animation only the first frame when `still`
+ *  is set. `key` comes back with what was drawn. */
+export type ToWorker = { open: string; dir: string } | { draw: string; part: Part; out: Size; still?: boolean }
 /** From it: what the file is; that it can be drawn, or why not; a frame, `last` for the last one that comes. */
 export type FromWorker =
   | { info: ImageInfo }
@@ -470,14 +479,14 @@ if (!isMainThread && workerData === "rexdeck image") {
     } catch (e) { post({ ready: info, why: (e as Error).message }) }
   }
   const send = (key: string, index: number, delay: number, pixels: Pixels, last: boolean) => post({ key, index, delay, pixels, last }, [pixels.data.buffer as ArrayBuffer])
-  const draw = (key: string, part: Part, out: Size) => {
+  const draw = (key: string, part: Part, out: Size, first = false) => {
     if (still) { // the converter may have made it smaller: the part is in the file's own pixels
       const x = still.width / info.width, y = still.height / info.height
       const own = { x: Math.floor(part.x * x), y: Math.floor(part.y * y), width: Math.max(1, Math.round(part.width * x)), height: Math.max(1, Math.round(part.height * y)) }
       const to = budget({ width: Math.min(out.width, own.width), height: Math.min(out.height, own.height) }, 1)
       return send(key, 0, 0, shrink(still, own, to.width, to.height), true)
     }
-    const all = plays(info), to = budget({ width: Math.min(out.width, part.width), height: Math.min(out.height, part.height) }, all ? info.frames : 1)
+    const all = !first && plays(info), to = budget({ width: Math.min(out.width, part.width), height: Math.min(out.height, part.height) }, all ? info.frames : 1)
     // A frame waits here until the next one that is kept is known: the ones between them give it their time.
     let held: { index: number; delay: number; pixels: Pixels } | undefined
     for (const f of gifFrames(bytes)) {
@@ -488,5 +497,5 @@ if (!isMainThread && workerData === "rexdeck image") {
     }
     if (held) send(key, held.index, held.delay, held.pixels, true)
   }
-  parentPort!.on("message", (m: ToWorker) => ("open" in m ? open(m.open, m.dir) : draw(m.draw, m.part, m.out)))
+  parentPort!.on("message", (m: ToWorker) => ("open" in m ? open(m.open, m.dir) : draw(m.draw, m.part, m.out, m.still)))
 }

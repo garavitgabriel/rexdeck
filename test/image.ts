@@ -5,7 +5,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Worker } from "node:worker_threads"
 import { crc32, deflateSync } from "node:zlib"
-import { budget, decodeBmp, decodePng, fit, gifFrames, imageInfo, orientation, partOf, pixelsFor, plays, shrink, upright, type FromWorker, type Pixels, type ToWorker } from "../src/image.ts"
+import { budget, decodeBmp, decodePng, fit, gifFrames, imageHead, imageInfo, orientation, partOf, pixelsFor, plays, shrink, upright, type FromWorker, type Pixels, type ToWorker } from "../src/image.ts"
 
 let bad = 0
 function ok(name: string, run: () => unknown, want: unknown) {
@@ -206,6 +206,15 @@ async function work(path: string, out = { width: 1000, height: 1000 }) {
 }
 const spin = await work(file("spin.gif").pathname, { width: 16, height: 10 })
 ok("worker: a GIF's frames in order, scaled", () => spin.frames.map((f) => [f.index, f.delay, f.pixels.width, f.pixels.height, f.last]), Array.from({ length: 8 }, (_, i) => [i, 200, 16, 10, i === 7]))
+const first = await new Promise<FromWorker[]>((done) => { // as a page has it drawn
+  const w = new Worker(new URL("../src/image.ts", import.meta.url), { workerData: "rexdeck image" }), got: FromWorker[] = [], send = (m: ToWorker) => w.postMessage(m)
+  w.on("message", (m: FromWorker) => {
+    if ("ready" in m) { for (const draw of ["a", "b"]) send({ draw, part: { x: 0, y: 0, width: 32, height: 20 }, out: { width: 16, height: 10 }, still: true }) }
+    if ("key" in m && got.push(m) === 2) void w.terminate().then(() => done(got))
+  })
+  send({ open: file("spin.gif").pathname, dir })
+})
+ok("worker: only a GIF's first frame when that is asked", () => first.map((m) => ("key" in m ? [m.key, m.index, m.pixels.width, m.last] : [])), [["a", 0, 16, true], ["b", 0, 16, true]])
 const none = await work(file("nothing.png").pathname)
 ok("worker: a file that isn't there", () => [none.frames.length, none.ready!.why.includes("ENOENT")], [0, true])
 const PATH = process.env.PATH
@@ -221,5 +230,9 @@ if (["sips", "magick", "ffmpeg"].some(has)) {
   const side = (await work(join(dir, "side.jpg"))).frames[0]!.pixels
   ok("worker: a photo held sideways comes out upright", () => [side.width, side.height, [[4, 4], [20, 4], [4, 36]].map(([x, y]) => Math.round(pixel(side, x!, y!)[0]! / 10))], [24, 40, [6, 4, 22]])
 } else console.log("skip  worker: a JPEG through a converter (none here)")
+mkdirSync(dir, { recursive: true })
+writeFileSync(join(dir, "long.png"), Buffer.concat([read("chart.png"), Buffer.alloc(1 << 20)]))
+ok("a file's first bytes say its size", () => ["chart.png", "spin.gif", "photo.jpg", "logo.svg"].map((n) => { const i = imageHead(file(n).pathname); return `${i.kind} ${i.width}x${i.height}` }), ["png 32x20", "gif 32x20", "jpeg 40x24", "svg 48x32"])
+ok("also of a long one; one that isn't there is unknown", () => [imageHead(join(dir, "long.png")).width, imageHead(join(dir, "no.png")).kind], [32, "unknown"])
 rmSync(dir, { recursive: true, force: true })
 process.exit(bad ? 1 : 0)

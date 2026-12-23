@@ -16,6 +16,7 @@
 // (src/recent.ts watches the folders); then the footer names it and Enter opens it.
 // Right: the open file. Markdown is rendered; HTML is shown as text; code gets colours and line numbers; other
 // text is shown as it is. A picture is drawn in the pane (src/image.ts reads it), a GIF plays, and an SVG shows its source.
+// The pictures of a markdown page are drawn in it, over their alt text (files.inlineImages).
 // o opens a markdown, HTML or image file in the browser (src/preview.ts serves it, from the
 // first o or O until this view closes) and any other file in its own app; O copies the page's address. e edits
 // the file here, in the reader's place (src/editor.ts), or in a new pane in the editor files.editor names; E always here.
@@ -32,12 +33,12 @@ import { tmpdir } from "node:os"
 import { basename, dirname, extname, join, relative, sep } from "node:path"
 import { stripVTControlCharacters } from "node:util"
 import { Worker } from "node:worker_threads"
-import { clusterAt, clusterEnd, clusterWidth, colorDepthOf, createImage, createMarkdown, defaultTheme, drawImage, drawLines, freeImage, matchesShortcut, paint, runApp, scrollIntoView, split, text, truncate, widthOf, wrap, type Frame, type Image, type Key, type Line, type Rect, type StyleInput, type Theme } from "tui"
+import { clusterAt, clusterEnd, clusterWidth, colorDepthOf, createImage, createMarkdown, defaultTheme, drawImage, drawLines, freeImage, matchesShortcut, paint, runApp, scrollIntoView, split, text, truncate, widthOf, wrap, createCells, setCell, setCluster, type Frame, type Image, type Key, type Line, type Rect, type StyleInput, type Theme } from "tui"
 import { FILES_KEYS, HOME, STATE_DIR, argv, expand, loadConfig, opt, type FileCommand } from "../config.ts"
 import { createEditor, type Editor } from "../editor.ts"
 import { highlight, langOf, type Kind } from "../highlight.ts"
 import { htmlToMarkdown } from "../html-md.ts"
-import { fit, imageInfo, partOf, pixelsFor, plays, type FromWorker, type ImageInfo, type Size, type ToWorker } from "../image.ts"
+import { fit, imageHead, imageInfo, partOf, pixelsFor, plays, type FromWorker, type ImageInfo, type Size, type ToWorker } from "../image.ts"
 import { FRONTMATTER, LONG, blocksOf, pageLines, type Block } from "../md-html.ts"
 import { anchorOf, headings, links, type Heading, type Link } from "../md-outline.ts"
 import { moveSelf, paneCwd } from "../place.ts"
@@ -457,9 +458,10 @@ function showsWell(f: RecentFile): boolean {
   } catch { return false }
 }
 
-/** A file was written: show it, unless the page is in use. The open one is only read again. */
+/** A file was written: show it, unless the page is in use. The open one is only read again, and so is a picture in it. */
 function written(f: RecentFile) {
   if (f.path === state.doc?.path) { if (!state.select) reload(state.doc) }
+  else if (state.doc && inline.doc === state.doc && !state.doc.raw && inline.facts.has(f.path)) checkFacts()
   else { following.next = f.path; showNext() }
   if (!state.select) app.redraw()
 }
@@ -612,7 +614,11 @@ function pageOf(d: Doc): Page {
   if (d.kind !== "markdown" && d.kind !== "html") return d.page = { blocks: [], clean: "" }
   const src = pageLines(d.body, d.kind === "markdown"), clean: string[] = Array(d.body.split("\n").length).fill("")
   for (const { t, n } of src) clean[n] = t
-  return d.page = { blocks: blocksOf(src), clean: clean.join("\n") }
+  d.page = { blocks: [], clean: clean.join("\n") }
+  // A line of images inside a paragraph stands on its own, as with an empty line before and after it.
+  const drawn = new Set(INLINE && d.kind === "markdown" ? outline(d).images.map((l) => l.line - d.skip) : [])
+  d.page.blocks = blocksOf(src.flatMap((l) => (drawn.has(l.n) && imageLine(l.t) ? [{ t: "", n: l.n }, l, { t: "", n: l.n }] : [l])))
+  return d.page
 }
 /** Every block of a page, the ones in quotes and lists after the one they are in. */
 function* everyBlock(blocks: Block[]): Generator<Block> {
@@ -718,11 +724,34 @@ function pageRows(frame: Frame, d: Doc, w: number, at: number[]): Line[] {
   /** A text's lines, cut at each <br>. A [[wiki link]] is shown as its name, a picture as [image: its text]. */
   const parts = (source: string): string[] => {
     if (d.kind === "html" || source.length > LONG || !/<br|\[\[|!\[/i.test(source)) return [source]
-    return source.replace(/\\[\s\S]|(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)|<br\s*\/?>|\[\[([^[\]|]+)(?:\\?\|([^[\]]*))?\]\]|!\[([^[\]]*)\]\([^()]*\)/gi, (m, _, page, name, alt) =>
-      page ? `[${(name || page).trim()}](#)` : alt !== undefined ? `\\[image${alt ? ": " + alt : ""}\\]` : /^<br/i.test(m) ? "\n" : m).split("\n").map((t) => t.trim())
+    return source.replace(/\\[\s\S]|(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)|<br\s*\/?>|(!?)\[\[([^[\]|]+)(?:\\?\|([^[\]]*))?\]\]|!\[([^[\]]*)\]\([^()]*\)/gi, (m, _, image, page, name, alt) =>
+      image && isImage(page.trim()) ? `\\[image: ${page.trim()}\\]` : page ? image + `[${(name || page).trim()}](#)` : alt !== undefined ? `\\[image${alt ? ": " + alt : ""}\\]` : /^<br/i.test(m) ? "\n" : m).split("\n").map((t) => t.trim())
   }
   const flow = (source: string, look: Look, w: number, keep?: number) => parts(source).flatMap((t) => fill(inline(t, look), w, keep))
   const prefixed = (rows: Line[], first: Line[number], rest: Line[number]): Line[] => rows.map((r, i) => [i ? rest : first, ...r])
+
+  /** A line of images: each one drawn where it stands, over its text, or as text with why it isn't drawn. */
+  const pictures = (all: string[], look: Look, w: number): Line[] => {
+    const out: Line[][] = [], words: { t: string; why: string }[] = []
+    const say = () => { if (words.length) out.push(flow(words.splice(0).map(({ t, why }, i, all) => (why && all[i + 1]?.why !== why ? `${t} (${why})` : t)).join(" "), look, w)) }
+    for (const t of all) {
+      const l = imagesIn("\n" + t, d.path)[0], file = l?.path ? factOf(l.path) : undefined
+      const why = l?.kind === "url" ? "remote image, o opens the page" : l?.path && !ROOTS.some((r) => isUnder(l.path!, r)) ? "outside this tree, i opens it" : file?.why ?? ""
+      if (!l?.path || !file || why) { words.push({ t, why }); continue }
+      say()
+      const cell = cellOf(frame), box = fit(file.info.width || 640, file.info.height || 480, w, mostRows(), cell) // the size of some kinds is known only once they are read
+      const alt = !l.text || l.text === l.target || /^\d+(?:x\d+)?$/.test(l.text) ? basename(l.path) : l.text, under = fill([{ text: alt, style: faint }], w), rows = box.rows + under.length
+      const spot = { key: [l.path, file.sign, box.columns, box.rows, cell.width, cell.height].join("\0"), path: l.path, columns: box.columns, rows: box.rows, cell, all: rows }
+      // Of the picture's rows nothing is copied: the text is, once for all of them.
+      const whole = (at: number): Span => ({ text: "", style: blank, whole: { at, rows, text: alt } })
+      out.push([
+        ...Array.from({ length: box.rows }, (_, at): Line => [{ ...whole(at), spot: { ...spot, at } } as Span, { ...gapOf(box.columns), src: "", join: at ? "" : "\n" } as Span]),
+        ...under.map((r, i): Line => [whole(box.rows + i), ...(i ? [] : [{ text: "", style: blank, join: "" } as Span]), ...r]),
+      ])
+    }
+    say()
+    return out.flatMap((rows, i) => (i ? [[], ...rows] : rows))
+  }
 
   const table = (rows: string[][], look: Look, w: number): Line[] => {
     const count = Math.max(...rows.map((r) => r.length)), room = w - 3 * (count - 1)
@@ -782,7 +811,10 @@ function pageRows(frame: Frame, d: Doc, w: number, at: number[]): Line[] {
       const row = above + out.length
       at[b.n] = row
       const push = (rows: Line[]) => { for (const r of rows) out.push(r) }
-      if (b.k === "text") for (const t of b.parts) push(flow(t, look, w))
+      if (b.k === "text") for (const t of b.parts) {
+        const images = INLINE && d.kind === "markdown" ? imageLine(t) : undefined
+        push(images ? pictures(images, look, w) : flow(t, look, w))
+      }
       else if (b.k === "head") {
         push(flow(b.text, b.level < 3 ? title : strong, w))
         if (b.level < 3) out.push([{ text: (b.level === 1 ? "━" : "─").repeat(w), style: faint }])
@@ -802,11 +834,17 @@ function pageRows(frame: Frame, d: Doc, w: number, at: number[]): Line[] {
 }
 
 /** `at` is the first row of each line that starts one: every line of code and plain text, a page's blocks and the lines of its code. */
-let laid = { key: "", path: "", lines: [] as Line[], at: [] as number[] }
+let laid = { key: "", path: "", lines: [] as Line[], at: [] as number[], /** the pictures in it */ spots: [] as Spot[] }
 function layout(frame: Frame, d: Doc, w: number): Line[] {
-  const key = [d.path, d.version, d.raw, w].join("\0")
-  if (laid.key !== key) { const at: number[] = []; laid = { key, path: d.path, lines: lay(frame, d, w, at), at } }
-  return laid.lines
+  // The sign too: a file that is opened again starts at version 1 again, and may be another one by then.
+  const drawn = INLINE && d.kind === "markdown" && !d.raw && !d.say && outline(d).images.length > 0, cell = cellOf(frame)
+  const key = [d.path, d.version, d.sig, d.raw, w, ...(drawn ? [cell.width, cell.height, mostRows(), placeKey(ROOTS)] : [])].join("\0")
+  if (laid.key === key) return laid.lines
+  if (drawn && inline.doc !== d) { dropShots(); inline.doc = d }
+  const at: number[] = [], lines = lay(frame, d, w, at)
+  laid = { key, path: d.path, lines, at, spots: drawn ? spotsIn(lines) : [] }
+  keepShots((key) => laid.spots.some((p) => p.key === key))
+  return lines
 }
 /** The row a line is on in the last layout, or the nearest known one above it. */
 function rowOf(line: number): number {
@@ -991,13 +1029,17 @@ function readPicture(d: Doc) {
 }
 function tell(m: ToWorker) {
   if (!pic.worker) {
-    // What it might print would land on the screen.
-    const w = pic.worker = new Worker(new URL("../image.ts", import.meta.url), { workerData: "rexdeck image", stdout: true, stderr: true })
-    w.unref()
-    w.on("message", (m: FromWorker) => { if (pic.worker === w) fromWorker(m) })
-    w.on("error", (e) => { if (pic.worker === w) { stopWorker(); pic.why = `it can't be shown here (${(e as Error).message})`; app.redraw() } })
+    const w = pic.worker = pictureWorker((m) => { if (pic.worker === w) fromWorker(m) }, (why) => { if (pic.worker === w) { stopWorker(); pic.why = why; app.redraw() } })
   }
   pic.worker.postMessage(m)
+}
+/** A thread that reads pictures. What it might print would land on the screen. */
+function pictureWorker(got: (m: FromWorker) => void, failed: (why: string) => void): Worker {
+  const w = new Worker(new URL("../image.ts", import.meta.url), { workerData: "rexdeck image", stdout: true, stderr: true })
+  w.unref()
+  w.on("message", got)
+  w.on("error", (e) => failed(`it can't be shown here (${(e as Error).message})`))
+  return w
 }
 function fromWorker(m: FromWorker) {
   if ("key" in m) {
@@ -1030,6 +1072,9 @@ function askForGraphics(frame: Frame) {
   process.stdout.write("\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\")
 }
 
+/** A cell in pixels. A half block is one: two in a cell, one over the other. */
+const cellOf = (frame: Frame): Size => (frame.graphics ? frame.cellSize ?? { width: 8, height: 16 } : { width: 1, height: 2 })
+
 const kindOf = (d: Doc, i?: ImageInfo) => (i && i.kind !== "unknown" ? i.kind : extname(d.path).slice(1)).toUpperCase()
 /** A picture's facts on one line. Where they don't fit, the name gets shorter, then what is on disk and the kind go. */
 function captionOf(d: Doc, i: ImageInfo | undefined, more: string[], w: number): string {
@@ -1056,6 +1101,137 @@ function describe(d: Doc) {
   if (laid.path === d.path) laid.key = ""
 }
 
+// ── pictures in a page ───────────────────────────────────────────────────────────────────
+// A line of a markdown page that holds nothing but images is laid out as empty rows for each picture, as many as its size
+// asks for (its first bytes say it), and its text under them. A worker of their own reads the pictures on the screen and
+// near it, one at a time, and they are drawn over those rows.
+const INLINE = CFG.inlineImages !== false
+const MOST_ROWS = Number((CFG.inlineImages as { maxRows?: number } | null)?.maxRows) || 0
+/** The most rows one takes: what the config says, else 40% of the pane's, and never all of them. */
+const mostRows = () => Math.max(1, Math.min(MOST_ROWS >= 1 ? Math.floor(MOST_ROWS) : Math.floor(MAIN.rows * 0.4), MAIN.rows - 2))
+/** A picture's place in the page as it is laid out: its first row and column there, its size in cells of `cell` pixels, and
+ *  `all` its rows with the ones of its text. The same picture in the same size has the same key. */
+type Spot = { key: string; path: string; row: number; x: number; columns: number; rows: number; all: number; cell: Size }
+/** What a picture's rows carry: which one it is, and which of its rows. */
+const spotOf = (line: Line | undefined) => (line as (Span & { spot?: Omit<Spot, "row" | "x"> & { at: number } })[] | undefined)?.find((s) => s.spot)?.spot
+const spotsIn = (lines: Line[]): Spot[] => lines.flatMap((line, row): Spot[] => {
+  const spot = spotOf(line)
+  return spot?.at === 0 ? [{ ...spot, row, x: line.slice(0, line.findIndex((s) => "spot" in s)).reduce((n, s) => n + widthOf(s.text), 0) }] : []
+})
+
+/** An image file a page shows, as it was when the page was laid out. `why` says why it is text there. */
+type Fact = { sign: string; info: ImageInfo; why: string }
+const inline = {
+  doc: undefined as Doc | undefined, facts: new Map<string, Fact>(), shots: new Map<string, Image>(),
+  /** Reads the picture with the key `busy`. */
+  worker: undefined as Worker | undefined, busy: "",
+  /** The rows of the page on the screen: pictures near them are read, and the ones far away let go when there are many. */
+  top: 0, rows: 0,
+}
+const KEEP_SHOTS = 16
+
+function factOf(path: string): Fact {
+  const known = inline.facts.get(path)
+  if (known) return known
+  const st = stat(path), info = st?.isFile() && st.size <= MAX_IMAGE ? imageHead(path) : imageInfo(new Uint8Array(0))
+  const why = !st ? "not there" : !st.isFile() ? "not a file" : st.size > MAX_IMAGE ? `${size(st.size)}, too large to show here` : info.kind === "svg" || extname(path).toLowerCase() === ".svg" ? "an SVG, o opens the page" : ""
+  const fact = { sign: signOf(st), info, why }
+  inline.facts.set(path, fact)
+  return fact
+}
+/** Image files don't change with the page: look at each of them, and lay the page out again when one did. */
+function checkFacts() {
+  if (inline.doc !== state.doc) return
+  for (const [path, f] of inline.facts) if (signOf(stat(path)) !== f.sign) { inline.facts.delete(path); laid.key = "" }
+}
+
+const IMAGE_TARGET = String.raw`\(\s*(?:<[^<>\n]*>|(?:[^\s()\\]|\\.|\([^\s()]*\))*)(?:\s+(?:"[^"]*"|'[^']*'|\([^()]*\)))?\s*\)`
+const ONE_IMAGE = String.raw`(?:!\[(?:[^\[\]\\]|\\.)*\]${IMAGE_TARGET}|!\[\[[^\[\]\n]+\]\])`
+const IMAGE_PIECE = new RegExp(String.raw`\s*(${ONE_IMAGE}|\[\s*${ONE_IMAGE}\s*\]${IMAGE_TARGET})\s*`, "y")
+/** The images of a line that holds nothing else, also ones inside a link, each as it is written; undefined for any other line. */
+function imageLine(t: string): string[] | undefined {
+  const out: string[] = []
+  if (t.length > LONG || !t.includes("![")) return undefined
+  for (let at = 0; at < t.length; at = IMAGE_PIECE.lastIndex) {
+    IMAGE_PIECE.lastIndex = at
+    const m = IMAGE_PIECE.exec(t)
+    if (!m) return undefined
+    out.push(m[1]!)
+  }
+  return out
+}
+
+/** Let go of the pictures that `wanted` doesn't name, here and in the terminal. */
+function keepShots(wanted: (key: string) => boolean) {
+  for (const [key, image] of inline.shots) if (!wanted(key)) { gone.push(image); inline.shots.delete(key) }
+}
+/** Another page shows: nothing of this one's pictures stays. */
+function dropShots() {
+  keepShots(() => false)
+  void inline.worker?.terminate()
+  inline.facts.clear()
+  Object.assign(inline, { doc: undefined, worker: undefined, busy: "" })
+  if (laid.spots.length) laid.key = ""
+}
+
+/** How many rows a picture is away from the ones on the screen. */
+const away = (p: Spot) => Math.max(0, p.row - inline.top - inline.rows, inline.top - p.row - p.rows)
+/** Have the nearest picture that isn't here yet read, if it is on the screen or less than a screen away. */
+function loadShot() {
+  if (inline.busy) return
+  const next = laid.spots.filter((p) => !inline.shots.has(p.key) && away(p) <= inline.rows).sort((a, b) => away(a) - away(b))[0]
+  if (!next) return
+  inline.busy = next.key
+  if (!inline.worker) {
+    const w = inline.worker = pictureWorker((m) => { if (inline.worker === w) fromShots(m) }, (why) => { if (inline.worker === w) { inline.worker = undefined; fromShots({ ready: imageInfo(new Uint8Array(0)), why }) } })
+  }
+  inline.worker.postMessage({ open: next.path, dir: CONVERTED } satisfies ToWorker)
+}
+function fromShots(m: FromWorker) {
+  if ("info" in m) return
+  const spot = laid.spots.find((p) => p.key === inline.busy), fact = spot && inline.facts.get(spot.path) // none when the page was laid out again meanwhile
+  if ("ready" in m && spot && fact && !m.why && fact.info.width) {
+    const part = { x: 0, y: 0, width: m.ready.width, height: m.ready.height }
+    return inline.worker!.postMessage({ draw: spot.key, part, out: pixelsFor(part, spot, spot.cell), still: true } satisfies ToWorker)
+  }
+  inline.busy = ""
+  if ("ready" in m) {
+    if (fact) { fact.info = m.ready; fact.why = m.why && `not shown: ${m.why}`; laid.key = "" } // now its size is known, or that it is text
+  } else if (spot) {
+    inline.shots.set(spot.key, createImage(m.pixels.data, m.pixels.width, m.pixels.height))
+    if (inline.shots.size > KEEP_SHOTS) keepShots((key) => laid.spots.some((p) => p.key === key && away(p) <= inline.rows))
+  }
+  if (!state.select) app.redraw()
+}
+
+/** The pictures on the screen, over their rows of the page, whose first row there is `top`. */
+function drawShots(frame: Frame, area: Rect, top: number, s: Style) {
+  if (!laid.spots.length || closing) return
+  Object.assign(inline, { top, rows: area.rows })
+  askForGraphics(frame)
+  for (const p of laid.spots) {
+    const x = area.x + p.x, y = area.y + p.row - top, from = Math.max(0, area.y - y), to = Math.min(p.rows, area.y + area.rows - y), image = inline.shots.get(p.key)
+    if (from >= to) continue
+    if (!image) {
+      paint(frame, { x, y: y + from, columns: p.columns, rows: to - from }, s(C.faint, C.card))
+      const middle = (p.rows - 1) >> 1
+      if (middle >= from && middle < to) text(frame, x, y + middle, truncate(" loading…", p.columns), s(C.faint, C.card))
+      continue
+    }
+    // tui draws a picture whole or smaller, not a part of it. So it is drawn on cells of its own, and the ones in the page are taken from there.
+    const cells = createCells(p.columns, p.rows)
+    drawImage({ ...frame, cells }, { x: 0, y: 0, columns: p.columns, rows: p.rows }, image)
+    for (let row = from; row < to; row++) for (let column = 0; column < p.columns; column++) {
+      const at = row * p.columns + column, c = cells.chars[at]!, style = cells.styles[at]!
+      if (c >= CLUSTER) setCluster(frame.cells, x + column, y + row, cells.clusters[c - CLUSTER]!, style)
+      else if (c !== 0x20) setCell(frame.cells, x + column, y + row, c, style)
+    }
+  }
+  loadShot()
+}
+/** From here on a cell's character is a number in the list of the ones with several code points: a picture's, in the terminal's own graphics. */
+const CLUSTER = 0x80000000
+
 /** The open picture, in the middle of the reader, over a line that says what it is. */
 function drawPicture(frame: Frame, d: Doc, s: Style) {
   const area = pageArea(), room = { ...area, rows: Math.max(1, area.rows - 2) }, roomKey = `${room.columns}x${room.rows}`
@@ -1064,8 +1240,7 @@ function drawPicture(frame: Frame, d: Doc, s: Style) {
   if (closing) return
   if (pic.doc !== d || pic.version !== d.version) readPicture(d)
   askForGraphics(frame)
-  // A half block is a pixel: two in a cell, one over the other.
-  const cell: Size = pic.cell = frame.graphics ? frame.cellSize ?? { width: 8, height: 16 } : { width: 1, height: 2 }, i = pic.info
+  const cell = pic.cell = cellOf(frame), i = pic.info
   pic.area = room
   if (pic.ready && i) {
     const box = fit(i.width, i.height, room.columns, room.rows, cell, pic.scale || undefined), part = partOf(i.width, i.height, box, cell, pic.x, pic.y)
@@ -1172,7 +1347,7 @@ let screen: Frame | undefined
 /** Have the terminal forget its pictures. They are kept with the screen they were drawn on, so this comes before tui leaves it. */
 function forgetPictures() {
   if (!screen) return
-  for (const { image } of [...pic.frames, ...pic.coming]) freeImage(screen, image)
+  for (const image of [...[...pic.frames, ...pic.coming].map((f) => f.image), ...inline.shots.values()]) freeImage(screen, image)
   for (const bytes of screen.graphicsOut.splice(0)) process.stdout.write(bytes)
 }
 /** The view is closing: tui draws once more on the way out, which would send the picture again. */
@@ -1235,6 +1410,7 @@ function view(frame: Frame) {
     else if (d && isPicture(d)) drawPicture(frame, d, s)
     else drawReader(frame, s)
   }
+  if (inline.doc && inline.doc !== d) dropShots()
   for (const image of gone.splice(0)) freeImage(frame, image)
   screen = frame
   if (!typesHere() || state.help || state.list) frame.cursor = null
@@ -1332,6 +1508,7 @@ function drawReader(frame: Frame, s: Style) {
     return
   }
   drawLines(frame, area, lines, top)
+  drawShots(frame, area, top, s)
   if (state.lit?.doc === state.doc) {
     const row = rowOf(state.lit.line)
     for (let r = row; r === row || goesOn(lines[r]); r++) restyle(frame, area, r - top, 0, Infinity, s(C.bg, C.accent, { bold: true }))
@@ -1339,7 +1516,7 @@ function drawReader(frame: Frame, s: Style) {
   if (state.sel) {
     const { from, to } = state.sel, reversed = s(C.text, C.bg, { inverse: true })
     for (let r = Math.max(top, from.row); r <= Math.min(to.row, top + area.rows - 1, lines.length - 1); r++) {
-      restyle(frame, area, r - top, Math.max(startOf(lines[r]), r === from.row ? from.col : 0), r === to.row ? to.col : Infinity, reversed)
+      if (!spotOf(lines[r])) restyle(frame, area, r - top, Math.max(startOf(lines[r]), r === from.row ? from.col : 0), r === to.row ? to.col : Infinity, reversed)
     }
   }
   const y = state.doc.mark < 0 ? -1 : b.y + rowOf(state.doc.mark) - top
@@ -1399,7 +1576,7 @@ const KEYS: [string, string][] = [
   ["g G", "start and end of the file"],
   ["l", "the page's links: ⏎ opens a file here (at its heading or line), a web address in the browser"],
   ["h", "the page's headings: ⏎ goes to one"],
-  ["i", "the images in a markdown page: ⏎ opens one"],
+  ["i", "the images in a markdown page: ⏎ opens one, where a GIF plays. In the page each shows over its text (files.inlineImages)"],
   ["] [ / n p", "next and previous heading"],
   ["⌫ / b", "back to the file that was open before, where you left it"],
   ["+ - 0 1", "on a picture, in the reader: larger, smaller, all of it, its real size; the arrows move one that is larger than the pane"],
@@ -1548,7 +1725,11 @@ function pressPage(x: number, y: number) {
 function extend() {
   const d = state.drag!, to = cellAt(d.x, d.y), by = d.by ?? ((_: Line[], p: Pos): Range => ({ from: p, to: p }))
   const a = by(laid.lines, d.from), b = by(laid.lines, to)
-  state.sel = !d.by && same(d.from, to) ? undefined : a && b ? union(a, b) : a ?? b
+  const sel = !d.by && same(d.from, to) ? undefined : a && b ? union(a, b) : a ?? b
+  if (!sel) { state.sel = undefined; return }
+  // A picture is in it whole, with the text under it, or not at all.
+  const first = spotOf(laid.lines[sel.from.row]), last = spotOf(laid.lines[sel.to.row])
+  state.sel = { from: first ? { row: sel.from.row - first.at, col: 0 } : sel.from, to: last ? { row: sel.to.row - last.at + last.all - 1, col: Infinity } : sel.to }
 }
 
 let rolling: NodeJS.Timeout | undefined
@@ -2179,6 +2360,7 @@ setInterval(() => {
   if (state.select) return // anything drawn now would undo the selection in the terminal
   // A large file is laid out again as a whole, so a log that grows is looked at less often.
   if (state.doc && (!large(state.doc) || ++seconds % 5 === 0)) reload(state.doc)
+  checkFacts()
   showNext()
   if (state.recent && state.tree.rows && Date.now() - newest.at >= RECENT_EVERY) readNewest()
   for (const dir of listings.keys()) {
