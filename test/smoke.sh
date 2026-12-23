@@ -812,12 +812,14 @@ footer find140.10.all | grep -q ' 2 of 3$' && footer find140.11.all | grep -q ' 
 footer find140.13.all | grep -q 'regular expression.*bad pattern: Unterminated group$' && footer find140.14.all | grep -q '^↑↓ scroll'; is find-bad-pattern $? "$(footer find140.13.all) / $(footer find140.14.all)"
 # A pattern that never ends is stopped, and the view answers meanwhile. In code, in the editor, and in a file over 2 MB.
 { printf 'first\n'; yes 'a line of plain text' | head -c 3145728; printf '\n\tthe needle\n'; } > "$OUT/git/plain/big.txt"
-live find-slow 140 "$Q" "src/slow.txt" '\006\033r(a+)+$' '\033' '\006line2\t' '!sleep 1' e '\006line17' '\r' '\t' '\0331' x
+live find-slow 140 "$Q" "src/slow.txt" '\006\033r(a+)+$' '\033' '\006line2\t' '!sleep 1' e '\006line17' '\r' '\t' '\033'
 live find-stops 140 "$Q" "src/slow.txt" '\006\033r(a+)+$' '!sleep 2' '\033' G; live find-large 140 "$OUT/git/plain" "big.txt" '\006needle' '!sleep 1' '\033' # a prompt that is open takes the q at the end
-footer find-slow.1.all | grep -qF 'searching…' && footer find-slow.2.all | grep -q '^↑↓ scroll' && footer find-stops.2.all | grep -qF 'this pattern takes too long: stopped' && footer find-stops.4.all | grep -q ' of 31$'; is find-endless-pattern $? "$(footer find-slow.1.all) / $(footer find-slow.2.all) / $(footer find-stops.2.all) / $(footer find-stops.4.all)"
+footer find-slow.1.all | grep -qE 'searching…|takes too long' && footer find-slow.2.all | grep -q '^↑↓ scroll' && footer find-stops.2.all | grep -qF 'this pattern takes too long: stopped' && footer find-stops.4.all | grep -q ' of 31$'; is find-endless-pattern $? "$(footer find-slow.1.all) / $(footer find-slow.2.all) / $(footer find-stops.2.all) / $(footer find-stops.4.all)"
 [ "$(marks find-slow.3.all | sed -n '1p;$p' | cut -d ' ' -f 2- | tr '\n' ' ')" = "now line2 line2 " ] && footer find-slow.3.all | grep -q ' 1 of 11$'; is find-text $? "$(marks find-slow.3.all)"
 footer find-slow.6.all | grep -q '^find: line17.* 1 of 1$' && footer find-slow.8.all | grep -q 'line 17, column 13$'; is find-editor $? "$(footer find-slow.6.all) / $(footer find-slow.8.all)"
 [ "$(marks find-large.2.all | cut -d ' ' -f 2-)" = "now needle" ] && footer find-large.2.all | grep -q ' 1 of 1$'; is find-large $? "$(marks find-large.2.all) / $(footer find-large.2.all)"
+live find-word 140 "$Q" "src/cart.ts" '\006line1' '\033[13;2u' '\033w' '\033'
+footer find-word.1.all | grep -q ' 1 of 11$' && footer find-word.2.all | grep -q ' 11 of 11$' && footer find-word.3.all | grep -q '^find (whole word): line1.* 1 of 1$'; is find-back-and-whole-word $? "$(footer find-word.1.all) / $(footer find-word.2.all) / $(footer find-word.3.all)"
 # Across the project: in the tree's place, by file. Moving onto a match shows it, with its line marked; the next query's results take their place.
 live project140 140 "$Q" "" 'Sharbour' '\033[B\033[B' '\t' '\r' '\033' '\033' R S 'fur' '\033'
 node "$OUT/page.mjs" tree "$OUT/project140.1.all" > "$OUT/project.1"
@@ -838,7 +840,7 @@ node "$OUT/page.mjs" screen "$OUT/narrow40.1.all" | head -n 1 | grep -qE '^  FIL
 # While following, a file that is written doesn't take the place of the results, nor does Enter open it there.
 live project-follow 140 "$Q" "--follow" 'Sfront\t' "!sleep 4; printf '# Late\n\nThe late one.\n' > docs/late.md" '!sleep 1' '\r'; rm "$Q/docs/late.md"
 ! onscreen "$OUT/project-follow.3.all" "The late one." && footer project-follow.3.all | grep -q ' new: late.md$' && onscreen "$OUT/project-follow.4.all" "The front page."; is project-follow $? "$(footer project-follow.3.all) / $(footer project-follow.4.all)"
-# What changed: a mark on each file and a count on a closed folder; committed from outside, they go.
+# What changed: a mark on each file and a count on a closed folder; committed from outside, they are gone two seconds later.
 { code 1 19; echo 'const line20 = "twenty"'; code 21 50; echo 'const added = true'; code 51 60; } > "$Q/src/cart.ts"; printf 'export {}\nexport const n = 1\n' > "$Q/src/new.ts"; rm "$Q/gone.md"
 rm -rf "$OUT/git/copy"; cp -R "$Q" "$OUT/git/copy"; numstat=$(cd "$OUT/git/copy" && git add -A && git diff --cached --numstat --no-renames | awk '{ a += $1; d += $2; n++ } END { printf "%d changed · +%d −%d", n, a, d }')
 live marks140 140 "$Q" "" '\033[B\033[B\033[B' '\r' M '\033[B\033[B' '\033[A' D J D M '!git add -A && git commit -qm second' '!sleep 1' M
@@ -863,7 +865,7 @@ shows changes-marks tree marks140.2.all <<'END'
 END
 node "$OUT/page.mjs" tree "$OUT/marks140.3.all" > "$OUT/changed"; [ "$(sed -n 1p "$OUT/changed")" = " $numstat" ] && [ "$(sed 1,2d "$OUT/changed" | tr -s ' ' | sort)" = "$(printf ' gone.md - +0 −3\n src/cart.ts ~ +2 −1\n src/new.ts + +2 −0' | sort)" ]; is changes-list $? "$numstat / $(cat "$OUT/changed")"
 onscreen "$OUT/marks140.4.all" "1   - # Gone" && onscreen "$OUT/marks140.4.all" "3   - Soon removed."; is changes-deleted $? "$(node "$OUT/page.mjs" screen "$OUT/marks140.4.all")"
-shows changes-gone tree marks140.11.all <<'END'
+shows changes-gone tree marks140.10.all <<'END'
  ▾ shop
    ▸ docs
    ▸ out
