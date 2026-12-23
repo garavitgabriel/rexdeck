@@ -378,6 +378,16 @@ has files-open-code rex.log "open|$OUT/my docs/sample.ts|"
 # The web pane helper (macOS, built by hand with webpane/build.sh): where it puts a page, for fixed windows and layouts.
 if [ -x webpane/build/rexdeck-webpane ]; then webpane/build/rexdeck-webpane --selftest > "$OUT/webpane.txt" 2>&1; is webpane-geometry $? "$(grep -v '^ok' "$OUT/webpane.txt")"
 else echo "skip  webpane-geometry (webpane/build.sh hasn't been run)"; fi
+# Its --open-beside: what it asks Rex for, from webpane.place, with "here" as the pane it runs in. A stand-in rex says what it got.
+if [ -x webpane/build/rexdeck-webpane ]; then
+  mkdir -p "$OUT/argv"; printf '#!/bin/sh\nprintf "%%s|" "$@"\n' > "$OUT/argv/rex"; chmod +x "$OUT/argv/rex"
+  printf '{ "webpane": { "place": "below", "size": 40 } }' > "$OUT/webpane.json"; url='http://127.0.0.1:1/a%20b?x=1&y=$HOME'; me="$PWD/webpane/build/rexdeck-webpane"
+  got=$(PATH="$OUT/argv:$PATH" REXDECK_CONFIG="$OUT/webpane.json" REX_BLOCK=b1 "$me" --open-beside here "$url")
+  [ "$got" = "split|-b|b1|--split=below|--ratio|40|--env|REXDECK_FROM=b1|--env|REXDECK_SIZE=40|--env|REXDECK_CONFIG=$OUT/webpane.json|--|$me|$url|" ]; is webpane-open-beside $? "$got"
+  got=$(PATH="$OUT/argv:$PATH" REXDECK_CONFIG="$OUT/none.json" "$me" --open-beside b2 "$url" --focus=false)
+  [ "$got" = "split|-b|b2|--split=right|--ratio|45|--focus=false|--env|REXDECK_FROM=b2|--env|REXDECK_SIZE=45|--env|REXDECK_CONFIG=$OUT/none.json|--|$me|$url|" ]; is webpane-open-default $? "$got"
+  ! PATH="$OUT/argv:$PATH" "$me" --open-beside b2 file:///etc/hosts >/dev/null 2>&1; is webpane-open-refuses $?
+else echo "skip  webpane-open-beside (webpane/build.sh hasn't been run)"; fi
 # Selecting with the mouse. The clipboard above starts at clip.1 again for each run here. Where a text is on the screen comes
 # from a capture taken before: the same page at the same size. A press, a drag and a release are one step.
 if node test/selection.ts >/dev/null 2>&1; then echo "ok    selection"; else echo "FAIL  selection (node test/selection.ts says why)"; fail=1; fi
