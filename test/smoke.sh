@@ -421,6 +421,57 @@ same files-copy-source "$OUT/clip.2" "$B"; looks files-copy-osc52 osc52 "$OUT/se
 page select30 120 30 "$B" "$(drag "$(at "$OUT/brief120.0.all" "What needs you")" "$(at "$OUT/brief120.0.all" "Pricing page")" "$(at "$OUT/brief120.0.all" "Crawler limits: the")")" "\033[<65;$(at "$OUT/brief120.0.all" "What needs you")M" "\033[<0;$(at "$OUT/brief120.0.all" "Pricing page")M\033[<32;60;30M" "\033[<0;60;30m"
 looks files-wheel-keeps-selection scrolled "$OUT/select30.1.all" "$OUT/select30.2.all" 3
 ! onscreen "$OUT/select30.2.all" "/srv/projects/search-index/scripts" && onscreen "$OUT/select30.3.all" "Auto-flushed by"; is files-drag-scrolls $?
+# Editing in the reader's place, on copies of a Python file, with no editor in the environment.
+unset EDITOR VISUAL
+PY=test/fixtures/code/sample.py; mkdir -p "$OUT/edit"; cp test/fixtures/docs/plan.md "$OUT/edit/other.md"
+fresh() { cp "$PY" "$OUT/edit/sample.py"; }
+asks="not saved: s save · d discard · esc keep editing"
+# e, a word, ctrl+s: on disk. esc: the reader shows it. Then e, shift+end, ctrl+c: the line is on both clipboards.
+fresh; rm -f "$OUT"/clip.*; page edit 100 30 "$OUT/edit/sample.py" e 'word ' '\023' '\033' 'e\033[1;2F\003'
+onscreen "$OUT/edit.1.all" "editing sample.py" && onscreen "$OUT/edit.1.all" "ctrl+s save · esc close" && onscreen "$OUT/edit.1.all" "line 1, column 1" && onscreen "$OUT/edit.1.all" "● sample.py"; is files-edit-opens $?
+onscreen "$OUT/edit.2.all" "line 1, column 6 · modified" && onscreen "$OUT/edit.3.all" "saved · line 1, column 6"; is files-edit-says $?
+{ printf 'word '; cat "$PY"; } > "$OUT/edit.want"; same files-edit-saves "$OUT/edit/sample.py" "$OUT/edit.want"
+onscreen "$OUT/edit.4.all" " 1  word #!/usr/bin/env python3" && ! onscreen "$OUT/edit.4.all" "editing sample.py"; is files-edit-reader $?
+printf 'word #!/usr/bin/env python3' > "$OUT/copy.want"; same files-edit-copies "$OUT/clip.1" "$OUT/copy.want"
+looks files-edit-copy-osc52 osc52 "$OUT/edit.5.raw" "$OUT/copy.want"
+# A q in the text is a letter. From the tree (shift+tab) it closes the view, and asks first; so does a click on another file.
+fresh; other=$(at "$OUT/edit.0.all" "other.md")
+page leave 100 30 "$OUT/edit/sample.py" e 'quick ' '\033[Zq' '\033' "$(click "$other")" '\033' '\033[Zq' d
+onscreen "$OUT/leave.2.all" "quick #!/usr/bin/env python3" && ! onscreen "$OUT/leave.2.all" "$asks"; is files-edit-q-types $?
+onscreen "$OUT/leave.3.all" "$asks" && onscreen "$OUT/leave.7.all" "$asks"; is files-edit-q-asks $?
+onscreen "$OUT/leave.4.all" "quick #!/usr/bin/env python3" && ! onscreen "$OUT/leave.4.all" "$asks" && ! grep -qF "[?1049l" "$OUT/leave.7.all"; is files-edit-esc-stays $?
+onscreen "$OUT/leave.5.all" "$asks" && onscreen "$OUT/leave.6.all" "editing sample.py"; is files-edit-other-asks $?
+has files-edit-discard-closes leave.8.raw "[?1049l"
+same files-edit-discard "$OUT/edit/sample.py" "$PY"
+# s in that question saves and then opens the other file; b goes back to the one that was edited.
+fresh; page after 100 30 "$OUT/edit/sample.py" e 'word ' "$(click "$other")" s b
+same files-edit-save-and-go "$OUT/edit/sample.py" "$OUT/edit.want"
+onscreen "$OUT/after.4.all" "Quarterly plan" && onscreen "$OUT/after.5.all" "word #!/usr/bin/env python3"; is files-edit-goes-on $?
+# Four rows of text: the end of the file is lines 20 to 23, for the reader and then for the editor.
+fresh; page line20 100 7 "$OUT/edit/sample.py" G e '\033'
+onscreen "$OUT/line20.1.all" "20          match cents:" && ! onscreen "$OUT/line20.1.all" "query = "; is files-edit-line-before $?
+onscreen "$OUT/line20.2.all" "20          match cents:" && onscreen "$OUT/line20.2.all" "line 20, column 1" && ! onscreen "$OUT/line20.2.all" "#!/usr/bin/env"; is files-edit-line $?
+onscreen "$OUT/line20.3.all" "20          match cents:" && ! onscreen "$OUT/line20.3.all" "editing"; is files-edit-line-back $?
+# Someone else writes the file while it is edited: ctrl+s asks, and r takes theirs.
+fresh; (sleep 8; echo "theirs = 1" > "$OUT/edit/sample.py") &
+page conflict 100 30 "$OUT/edit/sample.py" e 'word ' '' '' '\023' r
+onscreen "$OUT/conflict.5.all" "the file changed on disk: o overwrite · r reload, your edits go ·" && onscreen "$OUT/conflict.5.all" "esc keep editing"; is files-edit-conflict $?
+onscreen "$OUT/conflict.6.all" "1  theirs = 1" && [ "$(cat "$OUT/edit/sample.py")" = "theirs = 1" ]; is files-edit-reload $?
+# files.editor: e runs it in a new pane, E edits here. This stand-in for rex runs what the new pane would.
+printf '#!/bin/sh\nwhile [ $# -gt 0 ] && [ "$1" != -- ]; do shift; done; shift; exec "$@"\n' > "$OUT/rexpane"
+printf '#!/bin/sh\nprintf "%%s|" "$@" >> "%s"\n' "$OUT/editor.log" > "$OUT/my editor"
+chmod +x "$OUT/rexpane" "$OUT/my editor"; : > "$OUT/editor.log"
+printf '{ "files": { "editor": "\\"%s\\" --wait {file}" } }' "$OUT/my editor" > "$OUT/editor.json"
+fresh; : > "$OUT/own.raw"
+{ sleep 4; printf e; sleep 3; cp "$OUT/own.raw" "$OUT/own.1.all"; cp "$OUT/editor.log" "$OUT/editor.1"; printf E; sleep 2; cp "$OUT/own.raw" "$OUT/own.2.all"; } |
+  HOME="$D/home" REXDECK_CONFIG="$OUT/editor.json" REX_BIN="$OUT/rexpane" REX_BLOCK=b1 COLORTERM=truecolor script -q -t 0 "$OUT/own.raw" sh -c "stty cols 100 rows 30; exec node src/cli.ts files '$OUT/edit/sample.py' --smoke-$$" >/dev/null 2>&1 &
+pid=$!; sleep 11; pkill -f -- "--smoke-$$" 2>/dev/null; kill $pid 2>/dev/null; wait $pid 2>/dev/null
+[ "$(cat "$OUT/editor.1")" = "--wait|$OUT/edit/sample.py|" ] && ! onscreen "$OUT/own.1.all" "editing"; is files-edit-own-editor $? "$(cat "$OUT/editor.1")"
+onscreen "$OUT/own.2.all" "editing sample.py" && cmp -s "$OUT/editor.log" "$OUT/editor.1"; is files-edit-E $?
+# $EDITOR alone leaves e to the editor here, and a file that one can't take says why.
+printf 'caf\351\n' > "$OUT/edit/latin.txt"
+EDITOR="$OUT/my editor"; export EDITOR; page refused 100 30 "$OUT/edit/latin.txt" e; unset EDITOR
+onscreen "$OUT/refused.1.all" "This file isn't UTF-8, so saving it here would damage it." && cmp -s "$OUT/editor.log" "$OUT/editor.1"; is files-edit-refused $?
 if command -v rex >/dev/null 2>&1; then view agents "agents" agents; else echo "skip  agents (rex not installed)"; fi
 sh examples/demo.sh --stop >/dev/null
 rm -rf "$OUT"

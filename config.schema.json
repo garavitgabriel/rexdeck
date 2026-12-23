@@ -105,7 +105,7 @@
         },
         "editor": {
           "type": "string",
-          "description": "Command the e key runs in a new pane to edit the open file, for example \"nvim {file}\". {file} is the file's path; without it the path is added at the end. Not run through a shell. Empty or missing: $VISUAL, then $EDITOR."
+          "description": "Command the e key runs in a new pane to edit the open file, for example \"nvim {file}\". {file} is the file's path; without it the path is added at the end. Not run through a shell. Empty or missing: e edits the file in the view, as E always does; $VISUAL and $EDITOR are not used."
         },
         "browser": {
           "type": "string",

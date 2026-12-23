@@ -4,14 +4,14 @@
 //
 // PATH is a folder (its tree) or a file (that file open, with the tree of its folder). Without PATH:
 // the folders in config.json → files.roots, else the working directory of the pane the ctrl+b key was
-// pressed in (REXDECK_FROM), else this process's own. Read-only: it never writes to the files it shows.
+// pressed in (REXDECK_FROM), else this process's own. It writes to a file only when you edit it here and save.
 //
 // Left: the tree. A folder is read when it is expanded, and again when its contents change. t (or --recent)
 // shows the newest markdown and HTML files under the same folders instead, read again every 10 seconds.
 // Right: the open file. Markdown is rendered; HTML is shown as text; code gets colours and line numbers; other
 // text is shown as it is. o opens a markdown or HTML file as a page in the browser (src/preview.ts serves it, from the
-// first o or O until this view closes) and any other file in its own app; O copies the page's address. e opens the file
-// in your editor in a new pane.
+// first o or O until this view closes) and any other file in its own app; O copies the page's address. e edits
+// the file here, in the reader's place (src/editor.ts), or in a new pane in the editor files.editor names; E always here.
 // l and h list a page's links and headings; Backspace goes back to the file before. A drag over the page selects text and
 // copies it when you let go (src/selection.ts has what is copied), a does both to the whole page; c copies the file, C one
 // of the page's code blocks. s lets go of the mouse and hides the tree, so the terminal's own selection works. Your own
@@ -25,6 +25,7 @@ import { basename, dirname, extname, join, relative, sep } from "node:path"
 import { stripVTControlCharacters } from "node:util"
 import { clusterAt, clusterEnd, clusterWidth, createMarkdown, defaultTheme, drawLines, matchesShortcut, paint, runApp, scrollIntoView, split, text, truncate, widthOf, wrap, type Frame, type Key, type Line, type Rect, type StyleInput, type Theme } from "tui"
 import { FILES_KEYS, HOME, argv, expand, loadConfig, opt, type FileCommand } from "../config.ts"
+import { createEditor, type Editor } from "../editor.ts"
 import { highlight, langOf, type Kind } from "../highlight.ts"
 import { htmlToMarkdown } from "../html-md.ts"
 import { FRONTMATTER, LONG, blocksOf, pageLines, type Block } from "../md-html.ts"
@@ -43,6 +44,7 @@ const CFG = loadConfig().files
 /** Your own keys: the usable entries of files.commands. `rexdeck doctor` names the others. */
 const OWN = new Map(Object.entries(CFG.commands ?? {}).filter(([k, c]) => [...k].length === 1 && !FILES_KEYS.includes(k) && c && typeof c === "object"))
 const labelOf = (k: string, c: FileCommand) => String(c.label ?? k)
+const CFG_EDITOR = String(CFG.editor ?? "").trim()
 const MAX = 2 * 1024 * 1024
 const NARROW = 90 // columns under which one pane shows at a time
 const FRONT = 6 // frontmatter lines shown above a page
@@ -185,10 +187,12 @@ function openFile(path: string, remember = true): Doc {
 
 /** Backspace: the file that was open before this one, where it was left. */
 function goBack() {
-  const was = state.back.pop()
-  if (!was) return flash("no file was open before this one")
-  Object.assign(openFile(was.path, false), { raw: was.raw, offset: was.offset })
-  showOpen()
+  if (!state.back.length) return flash("no file was open before this one")
+  leave(() => {
+    const was = state.back.pop()!
+    Object.assign(openFile(was.path, false), { raw: was.raw, offset: was.offset })
+    showOpen()
+  })
 }
 
 /** Go to the reader, with the left pane's cursor on the open file. */
@@ -431,8 +435,8 @@ function pageRows(frame: Frame, d: Doc, w: number, at: number[]): Line[] {
     return drawn.flatMap((r, y) => (y === 0 ? [...r, line(faint)] : tall && y > 1 ? [line(rule), ...r] : r))
   }
 
-  /** Code between its characters, two columns in; a row that goes on from the one before starts with ↪. */
-  const codeBlock = (lines: string[], w: number): Line[] => lines.flatMap((l) => {
+  /** A line of code between its characters, two columns in; a row that goes on from the one before starts with ↪. */
+  const codeBlock = (l: string, w: number): Line[] => {
     const t = shown(l), rows: Span[][] = []
     for (let from = 0; from < t.length || !rows.length;) {
       const to = Math.max(measure(t, from, t.length, w - 2).to, from < t.length ? clusterEnd(clusterAt(t, from)) : 0)
@@ -440,7 +444,7 @@ function pageRows(frame: Frame, d: Doc, w: number, at: number[]): Line[] {
       from = to
     }
     return rows
-  })
+  }
 
   const lay = (blocks: Block[], w: number, look: Look, depth: number, above: number): Line[] => {
     const out: Line[] = []
@@ -454,7 +458,7 @@ function pageRows(frame: Frame, d: Doc, w: number, at: number[]): Line[] {
       else if (b.k === "head") {
         push(flow(b.text, b.level < 3 ? title : strong, w))
         if (b.level < 3) out.push([{ text: (b.level === 1 ? "━" : "─").repeat(w), style: faint }])
-      } else if (b.k === "code") push(codeBlock(b.lines, w))
+      } else if (b.k === "code") b.lines.forEach((l, i) => { at[b.n + 1 + i] = above + out.length; push(codeBlock(l, w)) }) // after its ``` line
       else if (b.k === "rule") out.push([{ text: "─".repeat(w), style: faint }])
       else if (b.k === "table") push(table(b.rows, look, w))
       else if (b.k === "quote") { const bar = { text: "│ ", style: faint }; push(prefixed(lay(b.kids, Math.max(4, w - 2), quoted, depth, row), bar, bar)) }
@@ -469,7 +473,7 @@ function pageRows(frame: Frame, d: Doc, w: number, at: number[]): Line[] {
   return lay(pageOf(d).blocks, Math.max(4, w), body, 0, 0)
 }
 
-/** `at` is the first row of each line that starts one: every line of code and plain text, a page's blocks. */
+/** `at` is the first row of each line that starts one: every line of code and plain text, a page's blocks and the lines of its code. */
 let laid = { key: "", path: "", lines: [] as Line[], at: [] as number[] }
 function layout(frame: Frame, d: Doc, w: number): Line[] {
   const key = [d.path, d.version, d.raw, w].join("\0")
@@ -481,6 +485,9 @@ function rowOf(line: number): number {
   for (let l = Math.min(line, laid.at.length - 1); l >= 0; l--) if (laid.at[l] !== undefined) return laid.at[l]!
   return 0
 }
+
+/** The other way round: the line a row shows, or the nearest one above it that starts a row. */
+const lineOfRow = (row: number) => Math.max(0, laid.at.findLastIndex((r) => r !== undefined && r <= row))
 
 function lay(frame: Frame, d: Doc, w: number, at: number[]): Line[] {
   const s = (fg: number) => frame.styles.style({ fg: hex(fg), bg: hex(C.bg) })
@@ -563,6 +570,8 @@ const state = {
   /** Labels of your own commands that are still running. */
   running: [] as string[],
   doc: undefined as Doc | undefined, focus: "tree" as "tree" | "reader", narrow: false,
+  /** The editor, while it is in the reader's place. `then` is what waits for it to close: another file, the end of the view. */
+  edit: undefined as undefined | { ed: Editor; doc: Doc; then?: () => void },
   /** Select mode: the mouse is the terminal's, only the page shows, and nothing is drawn until a key is pressed. */
   select: false,
   /** The selected text, by its place in the page as it is laid out, so scrolling leaves it where it is. */
@@ -607,13 +616,13 @@ function view(frame: Frame) {
 
   // Header.
   const x = text(frame, 1, head.y, " FILES ", s(C.bg, C.badge, { bold: true })) + 1
-  const facts = d && !d.say ? `${d.raw && d.kind !== "text" ? "raw · " : ""}${d.count} line${d.count === 1 ? "" : "s"} · changed ${age(d.at)} ago` : ""
+  const facts = d && !d.say ? `${d.raw && d.kind !== "text" && !state.edit ? "raw · " : ""}${d.count} line${d.count === 1 ? "" : "s"} · changed ${age(d.at)} ago` : ""
   // That a page is shown as text matters more than the facts: without room for both, it stays.
-  const asText = d?.kind === "html" && !d.raw && !d.say
+  const asText = d?.kind === "html" && !d.raw && !d.say && !state.edit
   const served = state.preview ? `preview on :${state.preview.port}` : ""
   const says = asText ? [`shown as text, o opens the page · ${facts}`, "shown as text, o opens the page", "as text · o: page"] : [facts]
   const info = !asText && !served ? facts : [...says.map((t) => [served, t].filter(Boolean).join(" · ")), served].find((t) => W - x - t.length >= 24) ?? ""
-  const title = d ? tilde(d.path) : ROOTS.length > 1 ? `${ROOTS.length} folders` : tilde(ROOTS[0]!)
+  const title = state.edit ? `editing ${basename(state.edit.doc.path)}` : d ? tilde(d.path) : ROOTS.length > 1 ? `${ROOTS.length} folders` : tilde(ROOTS[0]!)
   const end = text(frame, x, head.y, pathTail(title, Math.max(8, W - x - (W > 60 || asText || served ? info.length + 3 : 1))), s(C.text, C.bg, { bold: true }))
   if (end + info.length + 2 < W) text(frame, W - info.length - 1, head.y, info, s(C.faint))
   text(frame, 0, rule.y, "─".repeat(W), s(C.rule))
@@ -630,7 +639,11 @@ function view(frame: Frame) {
   // holds page text only.
   if (state.select) { state.tree = NONE; state.body = { ...state.body, x: main.x } }
   if (state.tree.rows) drawTree(frame, s)
-  if (state.body.rows) drawReader(frame, s)
+  if (state.body.rows) {
+    if (state.edit) state.edit.ed.draw(frame, pageArea())
+    else drawReader(frame, s)
+  }
+  if (!typesHere() || state.help || state.list) frame.cursor = null
   if (state.help) return drawHelp(frame, main, foot.y, s)
   if (state.list) return drawList(frame, main, foot.y, s)
 
@@ -641,17 +654,19 @@ function view(frame: Frame) {
     ...(page?.links.length ? ["l links"] : []), ...(page?.heads.length ? ["h headings"] : []),
     ...(d ? [...OWN].map(([k, c]) => `${k} ${truncate(labelOf(k, c), 20)}`) : []), ...(state.back.length ? ["⌫ back"] : []),
   ]
-  const keys = state.select ? ["select mode · s or esc to leave", "↑↓ scroll"]
+  const editor = typesHere() ? state.edit!.ed : undefined, where = editor?.status() ?? ""
+  const keys = editor ? (editor.asking ? [] : ["ctrl+s save · esc close", "⇧tab tree", "ctrl+z undo"])
+    : state.select ? ["select mode · s or esc to leave", "↑↓ scroll"]
     : state.typing ? [state.recent ? "file name, in this list" : "file name, in the folders opened so far", "↑↓ move", "⏎ open", "esc clears"]
-    : state.focus === "tree" ? ["↑↓ move", "⏎ open", ...(state.recent ? [] : ["← collapse"]), "/ filter", ...(state.filter ? ["x clears it"] : []), "w reader", other, ...mine, "v move", "q close", "? keys"]
+    : state.focus === "tree" ? ["↑↓ move", "⏎ open", ...(state.recent ? [] : ["← collapse"]), "/ filter", ...(state.filter ? ["x clears it"] : []), state.edit ? "w editor" : "w reader", other, ...mine, "v move", "q close", "? keys"]
     : state.sel && state.body.rows ? [...(OWN.has("a") ? [] : ["a whole page"]), "c copy the file", "↑↓ scroll", "w tree", "? keys", "esc deselects"]
     : ["↑↓ scroll", ...mine, ...(d && d.kind !== "text" ? [`r ${d.raw ? "rendered" : "raw"}`] : []),
       ...(d ? [`o ${isPage(d) ? "browser" : "its app"}`, "e edit", "s select", "c copy", ...(page && codeBlocks(d).length ? ["C copy code"] : []), "y copy path"] : []), `w ${state.recent ? "list" : "tree"}`, other, "g G ends", "v move", "q close", "? keys"]
   const top = Math.min(d?.offset ?? 0, maxTop())
-  const place = state.flash || busy() || (d && !d.say && state.body.rows && state.total > state.body.rows ? `${top + 1}–${Math.min(state.total, top + state.body.rows)} of ${state.total}` : "")
-  // What doesn't fit goes, the last key (? lists them all) staying.
+  const place = editor ? [state.flash || busy(), W < 70 ? where.replace(/line (\d+), column /, "$1:") : where].filter(Boolean).join(" · ") : state.flash || busy() || (d && !state.edit && !d.say && state.body.rows && state.total > state.body.rows ? `${top + 1}–${Math.min(state.total, top + state.body.rows)} of ${state.total}` : "")
+  // What doesn't fit goes, the last key (? lists them all) staying; while editing, the first.
   const room = Math.max(0, W - widthOf(place) - 4)
-  while (keys.length > (state.select ? 1 : 2) && widthOf(keys.join(" · ")) > room) keys.splice(-2, 1)
+  while (keys.length > (state.select || editor ? 1 : 2) && widthOf(keys.join(" · ")) > room) keys.splice(editor ? -1 : -2, 1)
   text(frame, 1, foot.y, truncate(keys.join(" · "), room), s(C.faint))
   if (place) text(frame, Math.max(1, W - widthOf(place) - 1), foot.y, truncate(place, W - 2), s(state.flash || busy() ? C.accent : C.faint, C.bg, { bold: !!state.flash }))
 }
@@ -780,7 +795,9 @@ const KEYS: [string, string][] = [
   ["r", "rendered or raw (a web page: its text or its source)"],
   ["o", "open a markdown or HTML file as a page in the browser, which follows its changes while this view is open; any other file in its own app"],
   ["O", "copy the address of that page (of any file in these folders)"],
-  ["e", "edit the file in your editor (files.editor, $VISUAL or $EDITOR), in a new pane"],
+  ["e", CFG_EDITOR ? `edit the file in a new pane with ${CFG_EDITOR} (files.editor)` : "edit the file here, in the reader's place (set files.editor to use another editor; $VISUAL and $EDITOR aren't used)"],
+  ["E", "edit the file here, also when files.editor is set"],
+  ["editing", "ctrl+s saves, esc closes and asks first when something isn't saved; ctrl+z and ctrl+y undo and redo, shift or the mouse selects, ctrl+c and ctrl+x copy and cut; shift+tab or a click goes to the tree, w back"],
   ["t", "the tree, or the newest markdown and HTML files in its folders"],
   ["drag", "in the reader: select text, copied when you let go; past the edge it scrolls. A double click takes the word, a triple click the line"],
   ...(OWN.has("a") ? [] : [["a", "select the whole page and copy it as it is shown"] as [string, string]]),
@@ -1017,14 +1034,78 @@ function programPath(name: string): string {
   return name
 }
 
-/** e: the open file in your editor, in a pane under this one that closes with it. */
-function edit() {
+// ── editing ──────────────────────────────────────────────────────────────────────────────
+/** e with files.editor set: the open file in that editor, in a pane under this one that closes with it. */
+function editOutside() {
   if (!state.doc) return flash("no file is open")
-  const editor = [CFG.editor, process.env.VISUAL, process.env.EDITOR].find((c) => String(c ?? "").trim())
-  const words = commandWords(editor, "{file}", state.doc.path), pane = process.env.REX_BLOCK
-  if (!words.length) return flash("no editor: set files.editor in config.json (or $VISUAL, $EDITOR)")
-  if (!pane) return flash("not running inside Rex")
+  const words = commandWords(CFG_EDITOR, "{file}", state.doc.path), pane = process.env.REX_BLOCK
+  if (!pane) return flash("not running inside Rex: E edits it here")
   rex(["split", "-b", pane, "--split=below", "--ratio", "60", "--", ...words], (err) => { if (err) flash(`couldn't open the editor: ${err}`) })
+}
+
+/** An HTML page shown as text has lines of its own, which say nothing about the ones in its source. */
+const sourceLines = (d: Doc) => d.kind !== "html" || d.raw
+
+/** E, and e without files.editor: the open file in the editor, in the reader's place and at the line it was showing. */
+function editHere(frame: Frame) {
+  const d = state.doc
+  if (!d) return flash("no file is open")
+  if (state.edit) { state.focus = "reader"; return }
+  try {
+    // From disk, before its text: the reader's copy has other line ends, and none of what it doesn't show. A change
+    // between the two is then found when saving.
+    const st = statSync(d.path)
+    if (!st.isFile()) return flash(`${basename(d.path)} isn't a regular file, so it can't be edited`)
+    const text = readFileSync(d.path, "utf8")
+    // The line n, p or a link went to, when it is on the screen; else the one on top.
+    const top = Math.min(d.offset, maxTop()), marked = d.mark >= 0 ? rowOf(d.mark) : -1
+    const known = !d.say && laid.path === d.path && sourceLines(d)
+    const line = d.jump >= 0 ? d.jump + 1 : !known ? 1 : (marked >= top && marked < top + Math.max(1, state.body.rows) ? d.mark : lineOfRow(top)) + 1
+    const copy = (t: string) => { const n = [...t].length; copyText(t, frame); say(`copied ${t.includes("\n") ? linesOf(t) : `${n} character${n === 1 ? "" : "s"}`}`) }
+    state.edit = { ed: createEditor({ path: d.path, text, mtimeMs: st.mtimeMs, line, copy }), doc: d }
+    Object.assign(state, { focus: "reader", typing: false, sel: undefined, drag: undefined, flash: "" })
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code
+    flash(code ? `${basename(d.path)} can't be read (${code})` : (e as Error).message) // EditorRefused says it in words
+  }
+}
+
+/** The keys are the editor's: it has the focus, or it asked something. */
+const typesHere = () => !!state.edit && (state.focus === "reader" || state.edit.ed.asking)
+
+/** Do something the editor is in the way of. With unsaved text it asks first, and `then` waits for its answer. */
+function leave(then: () => void) {
+  const e = state.edit
+  if (!e) return then()
+  e.then = then
+  if (e.ed.leave()) closeEditor()
+  else Object.assign(state, { focus: "reader", typing: false, flash: "" })
+}
+
+/** Back to the reader, at the line the cursor was on, and on to what waited for that. */
+function closeEditor() {
+  const { ed, doc, then } = state.edit!
+  state.edit = undefined
+  load(doc)
+  if (sourceLines(doc)) {
+    doc.jump = ed.line - 1
+    if (laid.path === doc.path) doc.offset = rowOf(doc.jump) // for b, when it isn't drawn before the next file
+  }
+  then?.()
+}
+
+function editorKey(key: Key, ch: string): boolean {
+  const e = state.edit!, unsaved = e.ed.dirty, did = e.ed.key(key, ch)
+  if (did === "ignored") {
+    if (!matchesShortcut(key, "shift+tab")) return false
+    state.focus = "tree"
+    return true
+  }
+  if (did === "saved") load(e.doc)
+  if (did === "saved" || (did === "close" && unsaved && !e.ed.dirty)) say("saved") // s in its question saves too
+  if (did === "close") closeEditor()
+  else if (!e.ed.asking) e.then = undefined // the answer was to stay
+  return true
 }
 
 // ── links and headings ───────────────────────────────────────────────────────────────────
@@ -1052,10 +1133,10 @@ function listLinks() {
   openList(`LINKS · ${all.length}`, "", "open", all.map((l): Choice => {
     const text = l.text || l.target, note = l.target === text ? "" : l.target
     if (l.kind === "url") return { text, note, act: () => openUrl(l.target) }
-    if (l.kind === "anchor") return { text, note, act: () => { showOpen(); goToAnchor(d, l.anchor ?? "") } }
+    if (l.kind === "anchor") return { text, note, act: () => leave(() => { showOpen(); goToAnchor(d, l.anchor ?? "") }) }
     const { file, line } = linkFile(l.path!), st = stat(file)
     if (!st) return { text, note: `${l.target} · not there`, off: `${l.target} isn't there`, act() {} }
-    return { text, note, act: () => (st.isDirectory() ? openFolder(file) : followFile(file, line, l.anchor)) }
+    return { text, note, act: () => (st.isDirectory() ? openFolder(file) : leave(() => followFile(file, line, l.anchor))) }
   }))
 }
 function followFile(file: string, line: number, anchor?: string) {
@@ -1089,7 +1170,7 @@ function listHeadings() {
   if (!heads.length) return flash(d.kind === "markdown" || d.kind === "html" ? "no headings in this page" : "headings are read in markdown and HTML pages only")
   const min = Math.min(...new Set(heads.map((h) => h.level)))
   const at = d.mark >= 0 ? heads.findLastIndex((h) => h.line <= d.mark) : laid.path === d.path ? heads.findLastIndex((h) => rowOf(h.line) <= Math.min(d.offset, maxTop())) : 0
-  openList(`HEADINGS · ${heads.length}`, "", "go there", heads.map((h) => ({ text: "  ".repeat(h.level - min) + (h.text || "(no text)"), note: "", act: () => { showOpen(); goToLine(d, h.line) } })), at)
+  openList(`HEADINGS · ${heads.length}`, "", "go there", heads.map((h) => ({ text: "  ".repeat(h.level - min) + (h.text || "(no text)"), note: "", act: () => leave(() => { showOpen(); goToLine(d, h.line) }) })), at)
 }
 
 /** ] and [: a heading on or back. */
@@ -1234,9 +1315,13 @@ function activate(r: Row | undefined, how: "enter" | "right" | "click") {
     else { expanded.add(r.key); list(r.path) }
     return
   }
-  openFile(r.path)
-  state.typing = false
-  if (how === "enter" || state.narrow) state.focus = "reader"
+  const open = () => {
+    openFile(r.path)
+    state.typing = false
+    if (how === "enter" || state.narrow) state.focus = "reader"
+  }
+  if (r.path === state.edit?.doc.path) open() // the file that is being edited
+  else leave(open)
 }
 
 /** ←: fold the folder the cursor is on, else go to the folder above. */
@@ -1282,6 +1367,12 @@ function listKey(l: NonNullable<typeof state.list>, key: Key, ch: string): boole
 const inside = (r: Rect, x: number, y: number) => x >= r.x && x < r.x + r.columns && y >= r.y && y < r.y + r.rows
 function mouse(m: NonNullable<Key["mouse"]>, frame: Frame): boolean {
   const turn = m.action === "scroll-up" ? -3 : m.action === "scroll-down" ? 3 : 0
+  // The editor's: all in its area, and a drag from there that goes past it.
+  if (state.edit && (inside(state.body, m.x, m.y) || (!turn && m.action !== "press"))) {
+    const press = m.action === "press" && m.button === "left"
+    if (press) { state.focus = "reader"; state.typing = false }
+    return state.edit.ed.mouse(m, pageArea()) || press
+  }
   if (turn) {
     if (state.drag) { scrollBy(turn); Object.assign(state.drag, { x: m.x, y: m.y }); extend() }
     else if (inside(state.body, m.x, m.y)) scrollBy(turn)
@@ -1315,6 +1406,12 @@ const app = runApp({
   keys: (key, frame) => {
     const is = (k: string) => matchesShortcut(key, k)
     const ch = key.name === "char" && !key.ctrl && !key.alt ? key.text : ""
+    // Ctrl+C ends the view wherever it is pressed; in the editor it is the editor's.
+    if (is("ctrl+c") && state.edit?.ed.dirty && (state.help || state.list || !typesHere())) {
+      state.help = false; state.list = undefined
+      leave(() => app.exit(130))
+      return true
+    }
     if (state.help) {
       const wheel = key.mouse?.action
       if (is("down") || ch === "j" || wheel === "scroll-down") state.helpTop++
@@ -1329,6 +1426,7 @@ const app = runApp({
       return scrollKey(key, ch)
     }
     if (key.mouse) return mouse(key.mouse, frame)
+    if (typesHere()) return editorKey(key, ch)
     if (state.typing) {
       if (is("escape")) clearFilter()
       else if (is("enter")) { activate(selected(), "enter"); state.typing = false }
@@ -1342,11 +1440,11 @@ const app = runApp({
     }
     if (is("tab") || is("shift+tab") || ch === "w") { state.focus = state.focus === "tree" ? "reader" : "tree"; return true }
     if (ch === "?") { state.help = true; return true }
-    if (ch === "q") { app.exit(0); return true }
+    if (ch === "q") { leave(() => app.exit(0)); return true }
     if (ch === "v") {
       // The new copy starts in another folder: name the root and the open file in full.
       const args = [...(FROM_CONFIG ? [] : [ROOTS[0]!]), ...(state.recent ? ["--recent"] : []), ...(state.doc ? ["--open", state.doc.path] : [])]
-      flash(moveSelf("files", args, () => app.exit(0)))
+      leave(() => flash(moveSelf("files", args, () => app.exit(0))))
       return true
     }
     if (ch === "/") { state.focus = "tree"; state.typing = true; state.follow = true; return true }
@@ -1362,22 +1460,23 @@ const app = runApp({
       if (state.doc) { copyText(state.doc.path, frame); flash("path copied") } else flash("no file is open")
       return true
     }
-    if (ch === "s") { selectMode(true); return true }
+    if (ch === "s") { leave(() => selectMode(true)); return true }
     if (ch === "c") { copyFile(frame); return true }
     if (ch === "C") { listCode(frame); return true }
     if (ch === "l") { listLinks(); return true }
     if (ch === "h") { listHeadings(); return true }
-    if (ch === "]" || ch === "n") { stepHeading(1); return true }
-    if (ch === "[" || ch === "p") { stepHeading(-1); return true }
+    if (ch === "]" || ch === "n") { leave(() => stepHeading(1)); return true }
+    if (ch === "[" || ch === "p") { leave(() => stepHeading(-1)); return true }
     if (is("backspace") || ch === "b") { goBack(); return true }
     if (OWN.has(ch)) { runOwn(ch, OWN.get(ch)!); return true }
-    if (ch === "a") { selectAll(frame); return true } // not one of FILES_KEYS: your own a comes first
+    if (ch === "a") { leave(() => selectAll(frame)); return true } // not one of FILES_KEYS: your own a comes first
     if (ch === "o") { void openOutside(); return true }
     if (ch === "O") { void copyUrl(frame); return true }
-    if (ch === "e") { edit(); return true }
+    if (ch === "e" && CFG_EDITOR) { editOutside(); return true }
+    if (ch === "e" || ch === "E") { editHere(frame); return true }
     if (ch === "t") { showRecent(!state.recent); state.focus = "tree"; return true }
     if (ch === "r") {
-      if (state.doc && state.doc.kind !== "text") { Object.assign(state.doc, { raw: !state.doc.raw, offset: 0, mark: -1 }) } else flash(state.doc ? "this file has no rendered form" : "no file is open")
+      if (state.doc && state.doc.kind !== "text") leave(() => Object.assign(state.doc!, { raw: !state.doc!.raw, offset: 0, mark: -1, jump: -1 })); else flash(state.doc ? "this file has no rendered form" : "no file is open")
       return true
     }
     if (state.focus === "tree") {

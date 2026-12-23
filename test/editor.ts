@@ -29,7 +29,7 @@ function fixture(name: string) {
 }
 
 const [ESC, ENTER, BACK, DEL, UP, DOWN, RIGHT, LEFT, HOME, END] = ["\x1b", "\r", "\x7f", "\x1b[3~", "\x1b[A", "\x1b[B", "\x1b[C", "\x1b[D", "\x1b[H", "\x1b[F"]
-const [SAVE, SAVE2, UNDO, REDO, CTRL_C] = ["\x13", "\x0f", "\x1a", "\x19", "\x03"]
+const [SAVE, SAVE2, UNDO, REDO, CTRL_C, CTRL_X] = ["\x13", "\x0f", "\x1a", "\x19", "\x03", "\x18"]
 const paste = (t: string) => `\x1b[200~${t}\x1b[201~`
 /** Sends keys, each its own read as when a person types. Gives what the editor said to the last one. */
 function send(ed: Editor, ...all: string[]) {
@@ -170,6 +170,52 @@ for (const [name, text, want] of [
   ok("code is in colours", new Set([look("package"), look("main"), look('"tabs"')]).size === 3, [look("package"), look("main"), look('"tabs"')])
 }
 
+// ── copy, cut, indent, the starting line ──
+{
+  const { path } = make("one two\nthree\n"), copies: string[] = []
+  const ed = createEditor({ path, text: disk(path), mtimeMs: statSync(path).mtimeMs, copy: (t) => copies.push(t) })
+  const none = [send(ed, CTRL_C), send(ed, CTRL_X)]
+  send(ed, END, "\x1b[1;2D", "\x1b[1;2D", "\x1b[1;2D")
+  const said = send(ed, CTRL_C)
+  ok("copy: ctrl+c gives the selection away and leaves the text", said === "handled" && JSON.stringify(copies) === '["two"]' && !ed.dirty && !ed.asking, [said, copies, ed.text()])
+  ok("copy: without a selection ctrl+c and ctrl+x copy nothing", none.join() === "ignored,ignored" && copies.length === 1, [none, copies])
+  send(ed, "\x1b[1;2B")
+  const cut = send(ed, CTRL_X), after = ed.text()
+  ok("cut: ctrl+x takes the selection out, over two lines", cut === "handled" && copies.length === 2 && copies[1] === "\nthre" && after === "one twoe\n", [cut, copies, after])
+  send(ed, UNDO)
+  ok("cut: that is one step back", ed.text() === "one two\nthree\n" && !ed.dirty, ed.text())
+}
+{
+  const { ed } = make("one\n")
+  send(ed, "\x1b[1;2F")
+  ok("cut: with nowhere to copy to, nothing is deleted", send(ed, CTRL_X) === "ignored" && ed.text() === "one\n", ed.text())
+}
+{
+  const { ed } = make("def f():\n    a = 1\n\tb\n")
+  send(ed, DOWN, END, ENTER); type(ed, "c")
+  const spaces = ed.text()
+  send(ed, UNDO, UNDO)
+  const undone = ed.text()
+  send(ed, DOWN, END, ENTER); type(ed, "d")
+  ok("Enter keeps the indent of the line it leaves", spaces === "def f():\n    a = 1\n    c\n\tb\n" && ed.text() === "def f():\n    a = 1\n\tb\n\td\n", [spaces, ed.text()])
+  ok("and that is one step back", undone === "def f():\n    a = 1\n\tb\n", undone)
+}
+{
+  const { ed } = make("    a = 1\n")
+  send(ed, ENTER); const start = ed.text(); send(ed, UNDO)
+  send(ed, HOME, RIGHT, RIGHT, ENTER); const inside = ed.text(); send(ed, UNDO)
+  send(ed, END, paste("\nx\ny"))
+  ok("Enter inside the indent adds none; a paste gets none", start === "\n    a = 1\n" && inside === "  \n    a = 1\n" && ed.text() === "    a = 1\nx\ny\n", [start, inside, ed.text()])
+}
+{
+  const text = Array.from({ length: 100 }, (_, i) => `line ${i + 1}`).join("\n") + "\n", { path } = make(text)
+  const at = (line: number) => createEditor({ path, text, mtimeMs: statSync(path).mtimeMs, line })
+  const rows = (ed: Editor) => screen(ed).screen().slice(2, 12).map((l) => l.trim().split(/\s+/)[0])
+  const mid = at(40), end = at(98), past = at(500)
+  ok("opening at a line: it is on top, with the cursor", rows(mid)[0] === "40" && mid.status() === "line 40, column 1" && mid.line === 40 && screen(mid).frame.cursor?.y === 2, [rows(mid), mid.status()])
+  ok("opening at a line near the end, and past it", rows(end).join() === "91,92,93,94,95,96,97,98,99,100" && end.line === 98 && past.line === 100, [rows(end), end.status(), past.status()])
+}
+
 // ── changed on disk ──
 /** Someone else writes the file. The time is set, because two writes can fall in the same tick. */
 const other = (path: string, text: string) => { writeFileSync(path, text); utimesSync(path, new Date(), new Date(Date.now() + 5000)) }
@@ -209,6 +255,15 @@ const other = (path: string, text: string) => { writeFileSync(path, text); utime
   const { path, ed } = make("mine\n")
   type(ed, "x"); other(path, "theirs\n")
   ok("s on a file that changed asks once more, then closes", send(ed, ESC, "s") === "handled" && disk(path) === "theirs\n" && send(ed, "o") === "close" && disk(path) === "xmine\n", disk(path))
+}
+{
+  const { path, ed } = make("mine\n"), clean = ed.leave() && !ed.asking
+  type(ed, "x")
+  const left = ed.leave(), asked = ed.asking && !!screen(ed).find("s save · d discard"), kept = send(ed, ESC)
+  const over = !ed.asking && ed.text() === "xmine\n"
+  ok("leave: true with nothing to save, else it asks; esc stays", clean && !left && asked && kept === "handled" && over, [clean, left, asked, kept])
+  ed.leave()
+  ok("leave: d closes, and the file is as it was", send(ed, "d") === "close" && disk(path) === "mine\n", disk(path))
 }
 
 // ── refused ──

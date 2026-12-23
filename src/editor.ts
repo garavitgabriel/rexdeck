@@ -47,8 +47,15 @@ export type Editor = {
   readonly dirty: boolean
   /** The place of the cursor, and whether there is something to save. */
   status(): string
+  /** The line the cursor is on, from 1. */
+  readonly line: number
   /** Refuses when the file isn't the one that was opened, and then asks what to do. */
   save(): Saved
+  /** For a view that wants to go on without the editor: true when nothing would be lost. Else it asks, as esc does, and
+   *  `key` says "close" if the answer lets it go. */
+  leave(): boolean
+  /** A question is on the screen, and the next keys are its answer. */
+  readonly asking: boolean
   /** The whole file as `save` writes it, with its own line ends. */
   text(): string
 }
@@ -110,7 +117,9 @@ function breaks(s: string, room: number): number[] {
   return rows
 }
 
-export function createEditor(opts: { path: string; text: string; mtimeMs: number }): Editor {
+/** `line`, from 1, is where the cursor starts, at the top of the screen. `copy` puts a text on the clipboard; without it
+ *  there is no copy and no cut. */
+export function createEditor(opts: { path: string; text: string; mtimeMs: number; line?: number; copy?: (text: string) => void }): Editor {
   const { path } = opts, lang = langOf(path), editing = createTextEditing()
   let mtimeMs = opts.mtimeMs
   let file = read(opts.text)
@@ -189,6 +198,10 @@ export function createEditor(opts: { path: string; text: string; mtimeMs: number
   let size = { columns: 80, rows: 24 } // of the place it was last drawn in
   let top: Row = { line: 0, row: 0 } // the first row on the screen
   let follow = true // the cursor moved: the next frame shows it
+  if (opts.line) {
+    top.line = Math.max(0, Math.min(lines.length, Math.floor(opts.line)) - 1)
+    cursor = starts[top.line]!
+  }
 
   /** Line numbers and two spaces, as the files view draws code; none where they would take half of a narrow pane. */
   const gutter = () => { const w = String(lines.length).length + 2; return size.columns >= w + 12 ? w : 0 }
@@ -349,6 +362,12 @@ export function createEditor(opts: { path: string; text: string; mtimeMs: number
     const is = (shortcut: string) => matchesShortcut(k, shortcut), { name } = k
     if (name !== "reply" && name !== "focus" && name !== "blur") note = ""
     if (is("ctrl+s") || is("ctrl+o")) return save().ok ? "saved" : "handled"
+    const marked = selection()
+    if (marked && opts.copy && (is("ctrl+c") || is("ctrl+x"))) {
+      opts.copy(value.slice(marked.from, marked.to))
+      if (is("ctrl+x")) insert("")
+      return "handled"
+    }
     // An app ends on a ctrl+c that nobody takes, and the edits with it: with something to save, it asks as esc does.
     if (is("escape") || (is("ctrl+c") && dirty())) {
       if (!dirty()) return "close"
@@ -359,13 +378,18 @@ export function createEditor(opts: { path: string; text: string; mtimeMs: number
     if (is("ctrl+y")) { redo(); return "handled" }
     if (ch) { insert(ch, "type"); return "handled" }
     if (name === "paste") { insert(k.text.replace(/\r\n?/g, "\n").replace(/\0/g, "")); return "handled" }
-    if (name === "enter" || name === "newline") { insert("\n"); return "handled" }
+    if (name === "enter" || name === "newline") {
+      // The indent of the line it leaves, as far as it is before the cursor: what is after it goes along anyway.
+      const at = marked?.from ?? cursor
+      insert("\n" + value.slice(starts[lineOf(at)]!, at).match(/^[ \t]*/)![0])
+      return "handled"
+    }
     if (is("tab")) { insert(file.indent); return "handled" }
     if (name === "up" || name === "down") { vertical(name === "up" ? -1 : 1, k.shift); return "handled" }
     if (name === "pageup" || name === "pagedown") { vertical((name === "pageup" ? -1 : 1) * Math.max(1, size.rows - 1), k.shift); return "handled" }
     if (name === "char" && !k.ctrl && !k.alt) return "ignored"
 
-    const s = selection(), back = name === "left" || name === "backspace", forth = name === "right" || name === "delete"
+    const s = marked, back = name === "left" || name === "backspace", forth = name === "right" || name === "delete"
     if (s && (name === "backspace" || name === "delete")) { insert(""); return "handled" }
     if (s && (name === "left" || name === "right") && !k.shift && !k.ctrl && !k.alt) { moveTo(back ? s.from : s.to); return "handled" }
     const line = lineOf(cursor), l = lines[line]!, at = cursor - starts[line]!
@@ -397,6 +421,7 @@ export function createEditor(opts: { path: string; text: string; mtimeMs: number
       return true
     }
     if (ask) return false
+    if (m.action === "move") pressed = false // no button is down: it was let go where the terminal couldn't tell
     const press = m.action === "press" && m.button === "left" && inside
     if (!press && !(pressed && (m.action === "drag" || m.action === "release"))) return false
     // Held above or below the text, it scrolls a row at a time.
@@ -458,6 +483,13 @@ export function createEditor(opts: { path: string; text: string; mtimeMs: number
   return {
     key, mouse, draw, save,
     get dirty() { return dirty() },
+    get asking() { return ask !== "" },
+    get line() { return lineOf(cursor) + 1 },
+    leave() {
+      if (!dirty()) return true
+      ask = "close"
+      return false
+    },
     status() {
       const line = lineOf(cursor)
       let column = 1
