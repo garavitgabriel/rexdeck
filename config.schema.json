@@ -212,6 +212,58 @@
       "additionalProperties": {
         "$ref": "#/$defs/hub"
       }
+    },
+    "webpane": {
+      "type": "object",
+      "description": "The optional macOS web pane helper (webpane/): a real page laid over a Rex pane. Read by the helper, not by the views.",
+      "additionalProperties": false,
+      "properties": {
+        "place": {
+          "type": "string",
+          "enum": [
+            "right",
+            "below",
+            "left",
+            "above"
+          ],
+          "description": "Where a page first opens beside the pane it was opened from (default right)."
+        },
+        "size": {
+          "type": "number",
+          "description": "Percent of the split the page takes, 1 to 99 (default 45)."
+        },
+        "insets": {
+          "type": "object",
+          "description": "Points between the Rex window's edges and its panes, for when the page sits a little off: measured in full screen with the sidebar open.",
+          "additionalProperties": false,
+          "properties": {
+            "left": {
+              "type": "number",
+              "description": "Left edge, the sidebar included (default 182)."
+            },
+            "top": {
+              "type": "number",
+              "description": "Top edge (default 8)."
+            },
+            "right": {
+              "type": "number",
+              "description": "Right edge (default 8)."
+            },
+            "bottom": {
+              "type": "number",
+              "description": "Bottom edge (default 8)."
+            },
+            "header": {
+              "type": "number",
+              "description": "Height of a pane's name line (default 36)."
+            },
+            "gap": {
+              "type": "number",
+              "description": "Space between panes (default 8)."
+            }
+          }
+        }
+      }
     }
   },
   "$defs": {
