@@ -609,7 +609,7 @@ onscreen "$OUT/places140.5.all" "How an order is placed."; is files-back-file $?
 footer places140.3.all | grep -qF '` back to shop ·' && footer places140.5.all | grep -qF '` back to code ·'; is files-back-says $? "$(footer places140.3.all) / $(footer places140.5.all)"
 node "$OUT/page.mjs" tree "$OUT/places140.6.all" | head -n 1 | grep -qx ' ▾ code' && onscreen "$OUT/places140.6.all" "Beside the project."; is files-back-again $? "$(node "$OUT/page.mjs" tree "$OUT/places140.6.all")"
 port() { node "$OUT/page.mjs" screen "$OUT/$1" | sed -n 's/.*preview on :\([0-9]*\).*/\1/p'; } # the one in the header
-[ -n "$(port places140.5.all)" ] && [ "$(port places140.5.all)" != "$(port places140.4.all)" ] && ! footer places140.4.all | grep -q 'preview restarted' && footer places140.5.all | grep -q 'preview restarted$'; is files-back-preview $? "$(port places140.4.all), $(port places140.5.all), $(footer places140.5.all)"
+[ -n "$(port places140.5.all)" ] && [ "$(port places140.5.all)" != "$(port places140.4.all)" ] && [ "$(port places140.6.all)" != "$(port places140.5.all)" ] && footer places140.5.all | grep -q 'preview restarted$'; is files-back-preview $? "$(port places140.4.all), $(port places140.5.all), $(port places140.6.all), $(footer places140.5.all)"
 onscreen "$OUT/places140.10.all" "$asks" && onscreen "$OUT/places140.11.all" "Beside the project." && ! grep -q word "$SHOP/docs/api/orders.md"; is files-back-asks $? "$(footer places140.10.all)"
 # P in a view that is started later, somewhere else: the places of the one before, and Enter opens the project with its file.
 walk places-next 140 "$W/home/code/other" P 'j\r'
