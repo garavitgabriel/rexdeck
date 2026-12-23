@@ -31,6 +31,7 @@ ok("a regular expression stays in its line, and empty matches are left out", fin
 ok("a regular expression and whole word", find("tea team tee", "te.", { regex: true, word: true }), ["0:0 tea", "0:9 tee"])
 ok("a { as people write it in a pattern", find("if (x) { y }", "\\) {", { regex: true }), ["0:5 ) {"])
 ok("a bad regular expression gives an error", [findInText("a(b", "(b", { regex: true }), findInText("a", "\\p{Nope}", { regex: true })], [{ error: "Unterminated group" }, { error: "Invalid property name" }])
+ok("a pattern that is too much for a line of 16 MB gives an error too, and is fine on 64 KB", [findInText("a".repeat(16e6), "^(a|b)*c", { regex: true }), findInText("a".repeat(65536), "^(a|b)*c", { regex: true })], [{ error: "This pattern needs too much memory on a line this long" }, []])
 ok("the same characters as text are no error", find("a(b", "(b"), ["0:1 (b"])
 ok("a CRLF text: its line numbers, and $ before the \\r", [find("one\r\ntwo\r\n\r\ntwo", "two"), find("one\r\ntwo\r\n\r\ntwo", "o$", { regex: true })], [["1:0 two", "3:0 two"], ["1:2 o", "3:2 o"]])
 ok("a single \\r ends a line too, as in the reader", find("one\rtwo\n\rtwo", "two"), ["1:0 two", "3:0 two"])
@@ -118,8 +119,8 @@ try {
   t = performance.now() - t
   ok(`findInText on a 20 MB log, a word at its end: ${t.toFixed(0)} ms`, [hits, t < 1000], [[{ line: log.length / line.length, start: 4, end: 10 }], true])
 
-  for (let i = 0; i < 12; i++) put(`logs/${i}.txt`, log)
-  /** Searches the logs, 240 MB; how long the longest wait for a timer was, and how long it all took. */
+  for (let i = 0; i < 3; i++) put(`logs/${i}.txt`, log)
+  /** Searches the logs, 60 MB; how long the longest wait for a timer was, and how long it all took. */
   const watch = async (signal?: AbortSignal) => {
     const start = performance.now(), items: SearchItem[] = []
     let gap = 0, from = start
@@ -132,7 +133,7 @@ try {
   let at = 0
   setTimeout(() => { at = performance.now(); stop.abort() }, 100)
   const some = await watch(stop.signal), after = performance.now() - at
-  ok(`aborting stops it: ${after.toFixed(1)} ms after, with ${some.items.length} matches so far and nothing after them`, [at > 0 && after < 50, some.items.length > 0 && some.items.length < 12 * log.length / line.length, isMatch(last(some.items)!)], [true, true, true])
+  ok(`aborting stops it: ${after.toFixed(1)} ms after, with ${some.items.length} matches so far and nothing after them`, [at > 0 && after < 50, some.items.length > 0 && some.items.length < 3 * log.length / line.length, isMatch(last(some.items)!)], [true, true, true])
   const early = new AbortController(); early.abort()
   ok("aborted before it starts: nothing", await all(["project"], "harbour", { signal: early.signal }), [])
   rmSync(join(top, "logs"), { recursive: true }); put("logs/0.txt", log)

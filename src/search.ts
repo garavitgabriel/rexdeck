@@ -16,7 +16,7 @@ import { leavesOut } from "./recent.ts"
 export type Match = { line: number; start: number; end: number }
 /** `word`: only whole words. `regex`: the query is a regular expression, not text. */
 export type QueryOptions = { word?: boolean; regex?: boolean }
-/** Why a query can't be searched for: a pattern that isn't a regular expression. */
+/** Why a query can't be searched for: a pattern that isn't a regular expression, or that needs too much memory on a line of many MB. */
 export type BadQuery = { error: string }
 
 /** `line` and `column` count from 0. `text` is the line, or about 200 characters of it round the match with … where it was cut,
@@ -107,7 +107,10 @@ function* matchesIn(text: string, lines: Lines, pattern: RegExp, from = 0, stop 
 export function findInText(text: string, query: string, opts: QueryOptions & { limit?: number } = {}): Match[] | BadQuery {
   const pattern = patternOf(query, opts), { limit = Infinity } = opts, found: Match[] = []
   if ("error" in pattern) return pattern
-  if (query && limit > 0) for (const m of matchesIn(text, linesOf(text), pattern)) if (found.push(m) >= limit) break
+  if (!query || limit <= 0) return found
+  try {
+    for (const m of matchesIn(text, linesOf(text), pattern)) if (found.push(m) >= limit) break
+  } catch { return { error: "This pattern needs too much memory on a line this long" } } // the engine's own stack is full
   return found
 }
 
