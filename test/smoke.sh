@@ -2,6 +2,7 @@
 # Smoke test: start each view against the demo world in a pseudo-terminal and check its first screen.
 # No Rex panes are needed except for the agents view, which is skipped when rex isn't installed.
 cd "$(dirname "$0")/.." || exit 1
+unset XDG_STATE_HOME # the views keep where they were in the state folder: here in the home folders made for this test
 sh examples/demo.sh >/dev/null || { echo "FAIL demo.sh"; exit 1; }
 D="$PWD/examples/demo"; OUT="$(mktemp -d)"; fail=0
 view() { # name, text that must appear, args…
@@ -53,6 +54,13 @@ if grep -Eq 'plan\.md.* [0-9]+[smhd]' "$OUT/files-recent.txt"; then echo "ok    
 # Just under 2 MB in one paragraph of markers that never close: as markdown it would take minutes to lay out.
 { printf 'First words of it. '; yes 'word *a [b ' | head -n 180000 | tr -d '\n'; } > "$OUT/long.md"
 files files-long "$OUT/long.md" "+First words of it. word *a [b"
+# Large ones: over 2 MB as it is, under a note that says why (also markdown); over files.maxSize, 20 MB without one, not at all.
+{ echo '# First **line**'; yes 'a line of plain text' | head -c 5242880; } > "$OUT/five.md"; cp "$OUT/five.md" "$OUT/five.txt"; yes 'a line of plain text' | head -c 26214400 > "$OUT/over.log"
+note="5.0 MB · over 2 MB a file is shown raw, without colours: r has nothing to switch to"
+files files-large "$OUT/five.txt" "+$note" "+a line of plain text"
+files files-large-markdown "$OUT/five.md" "+$note" "+# First **line**"
+files files-too-large "$OUT/over.log" "+over.log is 25.0 MB. Text over 20 MB isn't shown here" "-a line of plain text"
+rm -f "$OUT/five.md" "$OUT/five.txt" "$OUT/over.log"
 # A save that replaces the file (temp file, then rename) is redrawn. The resize after it makes the view draw every
 # cell again: a redraw only sends the cells that changed, so the new heading would not be in the capture whole.
 cp test/fixtures/docs/plan.md "$OUT/plan.md"
@@ -586,6 +594,32 @@ shows files-hidden-folder-stays tree hidden60.6.all <<'END'
 END
 echo "▾ .claude" | shows files-hidden-folder-cursor cursor hidden60.6.all
 grep -q '^200 .*/a.md$' "$OUT/hidden60.status"; is files-hidden-folder-served $? "$(cat "$OUT/hidden60.status")"
+# files.maxSize, in MB: 1 leaves out a file of 2 MB.
+mkdir -p "$W/home/code/large"; yes 'a line of plain text' | head -c 2097152 > "$W/home/code/large/two.txt"; echo '{ "files": { "maxSize": 1 } }' > "$OUT/walk.json"
+walk max140 140 "$W/home/code/large" '\033[B'
+onscreen "$OUT/max140.1.all" "two.txt is 2.0 MB. Text over 1 MB isn't shown here" && ! onscreen "$OUT/max140.1.all" "a line of plain text"; is files-max-size $? "$(node "$OUT/page.mjs" screen "$OUT/max140.1.all")"
+rm -r "$W/home/code/large"; echo '{}' > "$OUT/walk.json"
+# ` goes back to where the tree started before - ~ and . and then to and fro, each place as it was left; the preview follows it once a time.
+XDG_STATE_HOME="$OUT/state"; export XDG_STATE_HOME; back='`'
+walk places140 140 "$SHOP/docs/api" '\033[B' o - '/notes\r' "$back" "$back" "$back" e 'word ' "\033[Z$back" d
+node "$OUT/page.mjs" tree "$OUT/places140.1.all" > "$OUT/places.want"
+grep -q '● orders.md' "$OUT/places.want" || echo "no open file in the tree" > "$OUT/places.want"
+shows files-back-tree tree places140.5.all < "$OUT/places.want"
+onscreen "$OUT/places140.5.all" "How an order is placed."; is files-back-file $?
+footer places140.3.all | grep -qF '` back to shop ·' && footer places140.5.all | grep -qF '` back to code ·'; is files-back-says $? "$(footer places140.3.all) / $(footer places140.5.all)"
+node "$OUT/page.mjs" tree "$OUT/places140.6.all" | head -n 1 | grep -qx ' ▾ code' && onscreen "$OUT/places140.6.all" "Beside the project."; is files-back-again $? "$(node "$OUT/page.mjs" tree "$OUT/places140.6.all")"
+port() { node "$OUT/page.mjs" screen "$OUT/$1" | sed -n 's/.*preview on :\([0-9]*\).*/\1/p'; } # the one in the header
+[ -n "$(port places140.5.all)" ] && [ "$(port places140.5.all)" != "$(port places140.4.all)" ] && ! footer places140.4.all | grep -q 'preview restarted' && footer places140.5.all | grep -q 'preview restarted$'; is files-back-preview $? "$(port places140.4.all), $(port places140.5.all), $(footer places140.5.all)"
+onscreen "$OUT/places140.10.all" "$asks" && onscreen "$OUT/places140.11.all" "Beside the project." && ! grep -q word "$SHOP/docs/api/orders.md"; is files-back-asks $? "$(footer places140.10.all)"
+# P in a view that is started later, somewhere else: the places of the one before, and Enter opens the project with its file.
+walk places-next 140 "$W/home/code/other" P 'j\r'
+onscreen "$OUT/places-next.1.all" "PLACES · 2" && onscreen "$OUT/places-next.1.all" "~/code/shop  docs/api/orders.md"; is files-places $? "$(node "$OUT/page.mjs" screen "$OUT/places-next.1.all")"
+shows files-places-opens tree places-next.2.all < "$OUT/places.want"
+onscreen "$OUT/places-next.2.all" "How an order is placed."; is files-places-file $?
+# One that isn't there any more is left out.
+mv "$SHOP" "$SHOP-gone"; walk places-gone 140 "$W/home/code/other" P; mv "$SHOP-gone" "$SHOP"
+onscreen "$OUT/places-gone.1.all" "PLACES · 1" && ! onscreen "$OUT/places-gone.1.all" "~/code/shop"; is files-places-gone $? "$(node "$OUT/page.mjs" screen "$OUT/places-gone.1.all")"
+unset XDG_STATE_HOME
 # Pictures. Under script no terminal answers the question about graphics, so they are drawn in half blocks.
 node test/image.ts || fail=1 # what a file is, how large it is drawn and its pixels: a line of its own for each case
 mkdir -p "$OUT/pics" "$OUT/few"; rm -f "$OUT"/clip.*; P=$(cd "$OUT/pics" && pwd -P); cp test/fixtures/images/* "$P/"; NODE=$(command -v node)

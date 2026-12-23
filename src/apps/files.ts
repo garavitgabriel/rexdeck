@@ -9,7 +9,8 @@
 //
 // Left: the tree. A folder is read when it is expanded, and again when its contents change. The file the cursor rests on
 // shows on the right; J and K go to the next and previous one from there. - starts the tree a folder higher, . at the
-// folder under the cursor, ~ at home; z closes every folder and Z opens the way to the open file. t (or --recent)
+// folder under the cursor, ~ at home; ` goes back to where it started before, P lists the places used lately (kept in the
+// state folder); z closes every folder and Z opens the way to the open file. t (or --recent)
 // shows the newest markdown, HTML and image files under the same folders instead, read again every 10 seconds.
 // Right: the open file. Markdown is rendered; HTML is shown as text; code gets colours and line numbers; other
 // text is shown as it is. A picture is drawn in the pane (src/image.ts reads it), a GIF plays, and an SVG shows its source.
@@ -24,13 +25,13 @@
 // is seen too. `--open FILE` is what v passes to the copy it starts, so the same file is open there.
 
 import { execFile, execFileSync, spawn } from "node:child_process"
-import { readFileSync, readdirSync, rmSync, statSync } from "node:fs"
+import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { basename, dirname, extname, join, relative, sep } from "node:path"
 import { stripVTControlCharacters } from "node:util"
 import { Worker } from "node:worker_threads"
 import { clusterAt, clusterEnd, clusterWidth, colorDepthOf, createImage, createMarkdown, defaultTheme, drawImage, drawLines, freeImage, matchesShortcut, paint, runApp, scrollIntoView, split, text, truncate, widthOf, wrap, type Frame, type Image, type Key, type Line, type Rect, type StyleInput, type Theme } from "tui"
-import { FILES_KEYS, HOME, argv, expand, loadConfig, opt, type FileCommand } from "../config.ts"
+import { FILES_KEYS, HOME, STATE_DIR, argv, expand, loadConfig, opt, type FileCommand } from "../config.ts"
 import { createEditor, type Editor } from "../editor.ts"
 import { highlight, langOf, type Kind } from "../highlight.ts"
 import { htmlToMarkdown } from "../html-md.ts"
@@ -193,12 +194,14 @@ function reveal(file: string): boolean {
 
 /** Start the tree at `to` alone, with the cursor on `on`. What was open stays open. */
 function setRoot(to: string, on = to) {
+  if (placeKey([to]) !== placeKey(ROOTS)) leavePlace()
   const open = [...expanded].map((k) => splitKey(k).path)
   ROOTS.splice(0, ROOTS.length, to)
   expanded.clear()
   for (const path of [...open, to]) expanded.add(keyOf(0, path))
   list(to)
   Object.assign(state, { cur: keyOf(0, on), follow: true })
+  notePlace()
   if (server) void previewServer()
 }
 
@@ -233,6 +236,82 @@ function treeKey(ch: string) {
     state.cur = keyOf(at, root)
   } else if (!state.doc) flash("no file is open")
   else if (!reveal(state.doc.path)) flash(`${basename(state.doc.path)} isn't in this tree`)
+}
+
+// ── places ───────────────────────────────────────────────────────────────────────────────
+/** What the tree starts at, and the last file that was open there. */
+type Place = { roots: string[]; file?: string }
+/** A place as it was left in this run. */
+type Left = { open: string[]; cur: string; file?: { path: string; raw: boolean; offset: number } }
+const placeKey = (roots: string[]) => roots.join("\0")
+const left = new Map<string, Left>()
+/** Where the tree started before it started here, for `. */
+let before: string[] | undefined
+const PLACES = join(STATE_DIR, "files-places.json"), KEEP = 20 // places.json is where the views open (src/place.ts)
+
+/** The places used lately, the newest first, from this run and earlier ones. */
+function places(): Place[] {
+  try {
+    const all: unknown = JSON.parse(readFileSync(PLACES, "utf8"))
+    return Array.isArray(all) ? all.filter((p) => Array.isArray(p?.roots) && p.roots.length && [...p.roots, p.file ?? ""].every((x) => typeof x === "string")) : []
+  } catch { return [] }
+}
+/** Put this place first in that list, with the file that is open, if it is one of its own. */
+function notePlace() {
+  const key = placeKey(ROOTS), all = places(), open = state.doc?.path
+  const file = open && ROOTS.some((r) => isUnder(open, r)) ? open : all.find((p) => placeKey(p.roots) === key)?.file
+  try {
+    mkdirSync(STATE_DIR, { recursive: true })
+    const temp = `${PLACES}.${process.pid}` // renamed, so another view never reads half of it
+    writeFileSync(temp, JSON.stringify([{ roots: ROOTS, file }, ...all.filter((p) => placeKey(p.roots) !== key)].slice(0, KEEP), null, 2))
+    renameSync(temp, PLACES)
+  } catch {} // without it, only the places of this run are lost
+}
+/** The tree is about to start somewhere else: keep how this place looks. */
+function leavePlace() {
+  const d = state.doc
+  before = [...ROOTS]
+  left.set(placeKey(ROOTS), { open: [...expanded], cur: state.cur, file: d && { path: d.path, raw: d.raw, offset: d.offset } })
+  notePlace()
+}
+const placeName = (roots: string[]) => (roots.length > 1 ? `${roots.length} folders` : roots[0] === HOME ? "~" : basename(roots[0]!) || roots[0]!)
+
+/** Start the tree at a place again, as it was left in this run, else open down to `file`. */
+function goTo(to: string[], file?: string) {
+  const roots = to.filter(isDir), was = roots.length === to.length ? left.get(placeKey(to)) : undefined
+  if (!roots.length) return flash(`${tilde(to[0]!)} isn't there any more`)
+  if (state.recent) showRecent(false)
+  leavePlace()
+  ROOTS.splice(0, ROOTS.length, ...roots)
+  expanded.clear()
+  for (const key of was?.open ?? roots.map((r, i) => keyOf(i, r))) expanded.add(key)
+  roots.forEach(list)
+  Object.assign(state, { cur: was?.cur ?? keyOf(0, roots[0]!), focus: "tree", filter: "", typing: false, follow: true })
+  // The list may know of a later file than the one it was left with here: another view can have been there since.
+  const open = file && file !== was?.file?.path ? { path: file, raw: false, offset: 0 } : was?.file
+  if (open && open.path !== state.doc?.path && stat(open.path)) {
+    Object.assign(openFile(open.path), { raw: open.raw, offset: open.offset })
+    if (open !== was?.file) reveal(open.path)
+  }
+  notePlace()
+  if (server) void previewServer()
+}
+
+/** `: the place before this one, and from there back here. */
+function swapPlace() {
+  if (!before) return flash("the tree hasn't started anywhere else yet")
+  const to = before
+  leave(() => goTo(to))
+}
+
+/** P: the places used lately, but not this one; ⏎ goes to one. */
+function listPlaces() {
+  const here = placeKey(ROOTS), all = places().filter((p) => placeKey(p.roots) !== here && p.roots.some(isDir))
+  if (!all.length) return flash("no other place was used yet")
+  openList(`PLACES · ${all.length}`, "", "go there", all.map(({ roots, file }): Choice => {
+    const root = file && roots.find((r) => isUnder(file, r)), note = root && stat(file) ? relative(root, file) : ""
+    return { text: roots.map(tilde).join(" + "), note, act: () => leave(() => goTo(roots, file)) }
+  }))
 }
 
 // ── the open file ────────────────────────────────────────────────────────────────────────
@@ -998,6 +1077,7 @@ let closing = false
 function quit(code: number) { closing = true; forgetPictures(); app.exit(code) }
 process.on("exit", () => {
   forgetPictures() // the ways out that don't come by quit(): a signal, ctrl+c
+  notePlace()
   try { rmSync(CONVERTED, { recursive: true, force: true }) } catch {}
 })
 
@@ -1065,17 +1145,18 @@ function view(frame: Frame) {
     ...(d ? [...OWN].map(([k, c]) => `${k} ${truncate(labelOf(k, c), 20)}`) : []), ...(state.back.length ? ["⌫ back"] : []),
   ]
   const editor = typesHere() ? state.edit!.ed : undefined, where = editor?.status() ?? ""
+  const back = before ? [`\` back to ${truncate(placeName(before), 24)}`] : []
   // Where one of the two shows, w is what brings the other: it comes first.
   const swap = state.focus !== "tree" ? `w ${state.narrow ? "files" : state.recent ? "list" : "tree"}` : state.edit ? "w editor" : state.narrow ? "w page" : "w reader"
   const [first, later] = state.narrow ? [[swap], []] : [[], [swap]]
   const keys = editor ? (editor.asking ? [] : ["ctrl+s save · esc close", "⇧tab tree", "ctrl+z undo"])
     : state.select ? ["select mode · s or esc to leave", "↑↓ scroll"]
     : state.typing ? [state.recent ? "file name, in this list" : "file name, in the folders opened so far", "↑↓ move", "⏎ open", "esc clears"]
-    : state.focus === "tree" ? [...first, "↑↓ move", "⏎ open", ...(state.recent ? [] : ["← collapse"]), "/ filter", ...(state.filter ? ["x clears it"] : []), ...later, ...(state.recent ? [] : ["- folder above"]), other, ...mine, "v move", "q close", "? keys"]
+    : state.focus === "tree" ? [...first, "↑↓ move", "⏎ open", ...(state.recent ? [] : ["← collapse"]), ...back, "/ filter", ...(state.filter ? ["x clears it"] : []), ...later, ...(state.recent ? [] : ["- folder above"]), other, ...mine, "v move", "q close", "? keys"]
     : d && isPicture(d) ? [...first, ...(animated() ? [`space ${pic.paused ? "play" : "pause"}`, ", . frame"] : []), "+ - zoom", ...(pic.scale ? ["0 fit"] : []), ...(pic.scale === 1 ? [] : ["1 real size"]), ...(larger() ? ["←↑↓→ move it"] : []),
-      "J K next file", ...mine, "r details", "o browser", "c copy path", ...later, other, "v move", "q close", "? keys"]
+      "J K next file", ...mine, ...back, "r details", "o browser", "c copy path", ...later, other, "v move", "q close", "? keys"]
     : state.sel && state.body.rows ? [...first, ...(OWN.has("a") ? [] : ["a whole page"]), "c copy the file", "↑↓ scroll", ...later, "? keys", "esc deselects"]
-    : [...first, "↑↓ scroll", ...(d ? ["J K next file"] : []), ...mine, ...(d && d.kind !== "text" ? [`r ${d.kind === "image" ? "picture" : d.kind === "svg" ? (d.raw ? "source" : "details") : d.raw ? "rendered" : "raw"}`] : []),
+    : [...first, "↑↓ scroll", ...(d ? ["J K next file"] : []), ...mine, ...back, ...(d && d.kind !== "text" ? [`r ${d.kind === "image" ? "picture" : d.kind === "svg" ? (d.raw ? "source" : "details") : d.raw ? "rendered" : "raw"}`] : []),
       ...(d ? [`o ${isPage(d) ? "browser" : "its app"}`, ...(d.kind === "image" ? [] : ["e edit"]), "s select", "c copy", ...(page && codeBlocks(d).length ? ["C copy code"] : []), "y copy path"] : []), ...later, other, "g G ends", "v move", "q close", "? keys"]
   const top = Math.min(d?.offset ?? 0, maxTop())
   const place = editor ? [state.flash || busy(), W < 70 ? where.replace(/line (\d+), column /, "$1:") : where].filter(Boolean).join(" · ") : state.flash || busy() || (d && !state.edit && !d.say && state.body.rows && state.total > state.body.rows ? `${top + 1}–${Math.min(state.total, top + state.body.rows)} of ${state.total}` : "")
@@ -1204,6 +1285,8 @@ const KEYS: [string, string][] = [
   ["-", "start the tree one folder higher, up to the folder your home folder is in"],
   [".", "start the tree at the folder the cursor is on"],
   ["~", "start the tree at your home folder"],
+  ["`", "back to where the tree started before, as you left it; again to come back here"],
+  ["P", "the places used lately, also before this view was opened: ⏎ goes to one, with the file that was open there"],
   ["z Z", "close every folder; open the ones down to the open file again"],
   ["/", "filter by file name in the folders opened so far (esc or x clears it)"],
   ["PgUp PgDn u d", "in the reader: a page up or down; space is a page down too"],
@@ -1863,6 +1946,7 @@ const first = opt("--open")[0] ?? (TARGET && !isDir(TARGET) ? TARGET : "")
 if (START) { openTo(0, START); state.cur = keyOf(0, START) }
 if (first) { openFile(expand(first)); reveal(expand(first)); state.focus = "reader" }
 if (argv().includes("--recent")) showRecent(true)
+notePlace()
 
 askForClicks()
 const app = runApp({
@@ -1954,6 +2038,8 @@ const app = runApp({
     if (ch === "J" || is("shift+down")) { stepFile(1); return true }
     if (ch === "K" || is("shift+up")) { stepFile(-1); return true }
     if (ch && "-~.zZ".includes(ch)) { treeKey(ch); return true }
+    if (ch === "`") { swapPlace(); return true }
+    if (ch === "P") { listPlaces(); return true }
     if (ch === "r") {
       if (state.doc && state.doc.kind !== "text") leave(() => Object.assign(state.doc!, { raw: !state.doc!.raw, offset: 0, mark: -1, jump: -1 })); else flash(state.doc ? "this file has no rendered form" : "no file is open")
       return true
