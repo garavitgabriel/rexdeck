@@ -45,7 +45,7 @@ A move isn't remembered: the next page opens at `webpane.place` again.
 
 ## From the files view
 
-`o` in `rexdeck files` opens a page with the command in `files.browser`. In `~/.config/rexdeck/config.json`, with the path of your
+`o` in the [files view](../docs/files.md) opens a page or a picture with the command in `files.browser`. In `~/.config/rexdeck/config.json`, with the path of your
 checkout:
 
 ```json

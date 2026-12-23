@@ -4,7 +4,7 @@
 //   rexdeck builders        chief's triage board for parallel builder worktrees
 //   rexdeck context [pid]   live context/token view of one Claude session
 //   rexdeck hub [name]      cockpit for your all-day hub session: needs you, in progress, done today
-//   rexdeck files [PATH]    a folder tree beside a rendered markdown and code reader (--recent: the newest files first)
+//   rexdeck files [PATH]    a project's files: read, copy, edit, and preview in the browser (--recent: the newest files first)
 //   rexdeck keys            install ctrl+b key bindings into Rex
 //   rexdeck doctor          check node, rex, gh, config
 //   rexdeck init            starter config, returns folder and templates (--returns DIR, --dry-run)
@@ -17,6 +17,7 @@ const apps: Record<string, string> = {
 }
 if (cmd === "-h" || cmd === "--help" || cmd === "help") {
   console.log("rexdeck [agents|builders|context|hub|files|keys|doctor|init] [options]")
+  console.log("  files [--recent] [PATH]   a project's files: read, copy, edit, and preview in the browser")
   process.exit(0)
 }
 if (cmd === "open") { process.argv = [process.argv[0]!, process.argv[1]!, "__open", ...rest]; await import("./place.ts"); process.exit(0) }
