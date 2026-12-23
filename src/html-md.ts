@@ -11,7 +11,10 @@
  *  "=" is markdown already, and "**", "*", "~~" are text inside that marker. */
 type Part = { kind: string; text: string }
 type Inline = { tag: string; mark: string; href: string; parts: Part[] }
-type Block = { text: string; kind: "text" | "list" | "item" }
+/** A "pair" is a dt and its dd on one line. */
+type Block = { text: string; kind: "text" | "list" | "item" | "pair" }
+/** `own`: the item starts with an element that holds only a number, as one the page draws itself does. */
+type Item = { blocks: Block[]; own: boolean }
 type Cell = { text: string; th: boolean; cols: number; rows: number }
 type Row = { cells: Cell[]; head: boolean }
 type Frame = {
@@ -24,7 +27,10 @@ type Frame = {
   /** Whether any inline text is waiting to be written. */
   dirty: boolean
   heading: number
-  /** list */ ordered: boolean; start: number; items: Block[][]
+  /** A dt's text, waiting for its dd; and while the dt is open, how many blocks came before it (else -1). */
+  label: string; term: number
+  /** list */ ordered: boolean; start: number; items: Item[]
+  /** item */ lead: "" | "own" | "text"
   /** table */ rows: Row[]; row: Row | undefined; inHead: boolean; caption: string
   /** cell */ cell: Cell | undefined; nested: number
 }
@@ -37,6 +43,16 @@ const MARKS = new Map([["strong", "**"], ["b", "**"], ["em", "*"], ["i", "*"], [
 const BLOCKS = new Set(("p div section article main header footer nav aside details summary figure figcaption address form fieldset legend " +
   "dl dt dd option body html center hgroup search dialog").split(" "))
 const HEADING = /^h[1-6]$/
+
+/** What an inline element is to the one beside it. With nothing between them, two of the text's own marks (<b>a</b><i>b</i>)
+ *  are one word and so are two images; any other two are drawn apart by the page's styles, so they get a space. */
+type Side = "mark" | "atom" | "other"
+const JOINED = new Set("b strong i em del s strike u ins font".split(" "))
+/** Part of the word they touch (H<sub>2</sub>O), or nothing to see. */
+const NO_SIDE = new Set("sub sup wbr col colgroup source track link meta param area base rt rp".split(" "))
+const sideOf = (tag: string): Side => (JOINED.has(tag) ? "mark" : "other")
+/** No space goes before the one, nor after the other: "one, two", "$9/mo", "(a)". */
+const CLOSES = /^[\s,.;:!?)\]}%»”’…/]/, OPENS = /[\s([{«“‘$€£¥#@/]$/
 
 // Entities: the 96 names of Latin-1 in code order, the Greek small letters in code order, and common others.
 const LATIN1 = ("nbsp iexcl cent pound curren yen brvbar sect uml copy ordf laquo not shy reg macr deg plusmn sup2 sup3 acute micro para " +
@@ -158,13 +174,15 @@ function attributes(tag: string): Map<string, string> {
 }
 
 const URL_ESCAPES: Record<string, string> = { " ": "%20", "(": "%28", ")": "%29", "<": "%3C", ">": "%3E", "|": "%7C" }
-const linkTarget = (href: string) => href.replace(/[\t\n\r]/g, "").trim().replace(/[ ()<>|]/g, (c) => URL_ESCAPES[c]!)
+/** A link's address, "" for one that goes nowhere: such a link is written as its text. */
+const linkTarget = (href: string) => href.replace(/[\t\n\r]/g, "").trim().replace(/^#$/, "").replace(/[ ()<>|]/g, (c) => URL_ESCAPES[c]!)
 
 function joinBlocks(blocks: Block[]): string {
   let out = ""
   blocks.forEach((b, i) => {
     const before = blocks[i - 1]
     // An item's nested list follows its text directly; so do items that have no list around them.
+    if (b.kind === "pair" && before?.kind === "pair") { out += "\\\n" + b.text; return }
     const tight = before && ((b.kind === "item" && before.kind === "item") || (b.kind === "list" && before.kind === "text" && i === 1 && !before.text.includes("\n\n")))
     out += (i ? (tight ? "\n" : "\n\n") : "") + b.text
   })
@@ -174,6 +192,17 @@ function joinBlocks(blocks: Block[]): string {
 /** Puts `first` before the first line and `rest` before the others; blank lines get no trailing space. */
 function indent(s: string, first: string, rest: string): string {
   return s.split("\n").map((l, i) => (l || !i ? (i ? rest : first) + l : rest.trimEnd())).join("\n")
+}
+
+/** An item of an ordered list without the number the page draws itself, when that is the number the list gives it.
+ *  "1 cup of flour" keeps its 1: only a number in its own element, against a capital or written "1." is one of those. */
+function dropNumber({ blocks, own }: Item, n: number): Block[] {
+  const first = blocks[0], m = first?.kind === "text" && first.text.match(/^(\*\*|[*_`]?)0*(\d+)(\\?[.):])?(\1)(\s*)/)
+  if (!m || Number(m[2]) !== n) return blocks
+  const rest = first.text.slice(m[0].length)
+  if (!rest) return own && blocks.length > 1 ? blocks.slice(1) : blocks
+  if (own ? !/^[\p{Lu}\p{Lo}*_`[\\"“'‘(]/u.test(rest) : m[5] ? !m[3] : !/^\p{Lu}/u.test(rest)) return blocks
+  return [{ ...first, text: (m[1] && !m[4] ? m[1] : "") + rest }, ...blocks.slice(1)]
 }
 
 function tableText(f: Frame): string {
@@ -211,7 +240,7 @@ export function htmlToMarkdown(html: string): string {
 
   const inlineOf = (tag = "", mark = "", href = ""): Inline => ({ tag, mark, href, parts: [] })
   const frame = (kind: Frame["kind"]): Frame => ({
-    kind, blocks: [], inline: [inlineOf()], open: [], dirty: false, heading: 0, ordered: false, start: 1, items: [],
+    kind, blocks: [], inline: [inlineOf()], open: [], dirty: false, heading: 0, label: "", term: -1, lead: "", ordered: false, start: 1, items: [],
     rows: [], row: undefined, inHead: false, caption: "", cell: undefined, nested: 0,
   })
   const stack: Frame[] = [frame("root")]
@@ -228,9 +257,39 @@ export function htmlToMarkdown(html: string): string {
     return f.kind === "table" ? stack[stack.length - 2]! : f
   }
 
+  // Inline elements side by side: the last tag or text, the text since the last tag that opened, the last character of
+  // all text, what the last element with text was (undefined once text came after it), the level the space before the
+  // next one goes in, and whether that last element was a number by itself.
+  let last: "" | "open" | "close" | "text" = "", run = "", tail = "", closed: Side | undefined, gap: Inline | undefined, badge = false
+  const apart = () => { last = ""; run = ""; closed = gap = undefined; badge = false }
+  const inCode = (f: Frame) => f.inline.some((x) => x.mark === "`")
+
+  function opened(side: Side) {
+    const f = sinkIfText()
+    if (closed && (closed === "other" || side !== closed) && !(gap && f.inline.includes(gap))) gap = f.inline[f.inline.length - 1]
+    last = "open"; run = ""; badge = false
+  }
+  function ended(tag: string, side: Side) {
+    if (last === "open") { last = "close"; return } // nothing in it
+    badge = tag === "span" && last === "text" && /^\s*\d{1,3}[.)]?\s*$/.test(run)
+    if (inCode(sinkIfText())) closed = undefined
+    else if (closed !== "other") closed = side
+    last = "close"
+  }
+  /** An image or a button: it opens, holds its text and ends in one go. */
+  function atom(text: string) { opened("atom"); add("=", text); closed = "atom"; last = "close" }
+
   function add(kind: string, text: string) {
     const f = sink()
     const level = f.inline[f.inline.length - 1]!
+    // "01" in a badge and then "How it works", or two elements with nothing between them.
+    const before = gap && f.inline.includes(gap) ? gap : badge && last === "close" && /^\p{Lu}[\p{Ll}\s]/u.test(text) ? level : undefined
+    if (before && f.dirty && !CLOSES.test(text) && !OPENS.test(tail)) before.parts.push({ kind: "", text: " " })
+    if (f.kind === "item" && /\S/.test(text)) f.lead ||= last === "open" && /^\s*\d+[.):]?\s*$/.test(text) ? "own" : "text"
+    gap = closed = undefined; badge = false
+    run = last === "open" ? text : run.length < 9 ? run + text : run
+    tail = text.slice(-1)
+    last = "text"
     // Nothing is emphasised inside code, and code keeps its characters.
     level.parts.push({ kind: f.inline.some((x) => x.mark === "`") ? "" : kind, text })
     f.dirty = true
@@ -254,6 +313,7 @@ export function htmlToMarkdown(html: string): string {
 
   /** Ends the paragraph (or heading, or run of cell text) being collected. Open inline tags stay open. */
   function flush(f: Frame) {
+    apart()
     if (!f.dirty) return
     f.dirty = false
     for (let i = f.inline.length - 1; i > 0; i--) fold(f, i)
@@ -261,17 +321,40 @@ export function htmlToMarkdown(html: string): string {
     f.inline[0]!.parts = []
     if (!s.trim()) return
     if (f.heading === 1) sawH1 = true
-    if (f.kind === "cell") { f.blocks.push({ text: s.replace(/\s+/g, " ").trim(), kind: "text" }); return }
+    if (f.kind === "cell") { put(f, s.replace(/\s+/g, " ").trim()); return }
     if (f.heading) {
       const text = s.replace(/\s+/g, " ").trim()
       // A "#" at the end would be read as the heading's closing marker; an extra one is.
+      endLabel(f)
       f.blocks.push({ text: `${"#".repeat(f.heading)} ${text}${text.endsWith("#") ? " #" : ""}`, kind: "text" })
       return
     }
     for (const p of s.split(/\n(?: *\n)+/)) {
       const lines = p.split("\n").map((l) => l.trim()).filter(Boolean)
-      if (lines.length) f.blocks.push({ text: lines.map(escapeLine).join("\\\n"), kind: "text" })
+      if (lines.length) put(f, lines.map(escapeLine).join("\\\n"))
     }
+  }
+
+  /** Writes a paragraph, after the label that waits for it. */
+  function put(f: Frame, text: string) {
+    const label = f.label
+    f.label = ""
+    f.blocks.push(label ? { text: `**${label}${/[:?!.…]$/.test(label) ? "" : ":"}** ${text}`, kind: "pair" } : { text, kind: "text" })
+  }
+  /** Writes a label by itself: `list` when what it stands for comes under it, else nothing did. */
+  function endLabel(f: Frame, list = true) {
+    if (f.label) f.blocks.push({ text: `**${f.label}${list && !/[:?!.…]$/.test(f.label) ? ":" : ""}**`, kind: "text" })
+    f.label = ""
+  }
+  /** The dt that is open ends: a line of text is the label of the dd after it. */
+  function endTerm(f: Frame) {
+    if (f.term < 0) return
+    flush(f)
+    const own = f.blocks.slice(f.term), text = own[0]?.text ?? ""
+    f.term = -1
+    if (own.length !== 1 || own[0]!.kind !== "text" || /^(?:#{1,6} |```|[>|] )/.test(text)) return
+    f.blocks.pop()
+    f.label = text.replaceAll("**", "").replace(/\\?\n/g, " ")
   }
 
   function closeInlineTo(f: Frame, length: number) {
@@ -288,6 +371,8 @@ export function htmlToMarkdown(html: string): string {
     const p = f.open[f.open.length - 1]
     if (p?.tag === "p") { f.open.pop(); closeInlineTo(f, p.inline) }
     if (tag) f.open.push({ tag, inline: f.inline.length })
+    apart()
+    last = "open"
   }
 
   /** A block ends: inline tags left open inside it end with it. Looks back a little way, so bad pages stay fast. */
@@ -298,6 +383,8 @@ export function htmlToMarkdown(html: string): string {
         if (f.open[i]!.tag !== tag) continue
         while (stack.length - 1 > s) pop()
         flush(f)
+        if (tag === "dt") endTerm(f)
+        if (tag === "dd" || tag === "dl") { endTerm(f); endLabel(f, false) }
         if (f.open.slice(i).some((o) => o.tag === "h")) f.heading = 0
         closeInlineTo(f, f.open[i]!.inline)
         f.open.length = i
@@ -314,6 +401,7 @@ export function htmlToMarkdown(html: string): string {
     const f = top()
     if (stack.length === 1) return
     flush(f)
+    endTerm(f); endLabel(f, false)
     stack.pop()
     if (f.kind !== "cell" && f.kind !== "table") deepLists = deepQuotes = 0
     const parent = top()
@@ -324,14 +412,16 @@ export function htmlToMarkdown(html: string): string {
     }
     if (f.kind === "item") {
       if (!f.blocks.length) return
-      if (parent.kind === "list") parent.items.push(f.blocks)
-      else { flush(parent); parent.blocks.push({ text: indent(joinBlocks(f.blocks), "- ", "  "), kind: "item" }) }
+      if (parent.kind === "list") parent.items.push({ blocks: f.blocks, own: f.lead === "own" })
+      else { flush(parent); endLabel(parent); parent.blocks.push({ text: indent(joinBlocks(f.blocks), "- ", "  "), kind: "item" }) }
       return
     }
     flush(parent)
+    if (f.blocks.length || f.items.length || f.rows.length) endLabel(parent)
     if (f.kind === "quote" && f.blocks.length) parent.blocks.push({ text: indent(joinBlocks(f.blocks), "> ", "> "), kind: "text" })
     if (f.kind === "list" && f.items.length) {
-      const text = f.items.map((blocks, i) => {
+      const text = f.items.map((item, i) => {
+        const blocks = f.ordered ? dropNumber(item, f.start + i) : item.blocks
         const mark = f.ordered ? `${f.start + i}. ` : "- "
         return indent(joinBlocks(blocks), mark, " ".repeat(mark.length))
       }).join("\n")
@@ -359,7 +449,7 @@ export function htmlToMarkdown(html: string): string {
     const f = top()
     if (f.kind === "list") {
       const item = frame("item")
-      if (kind === "list") item.blocks = f.items.pop() ?? []
+      if (kind === "list") item.blocks = f.items.pop()?.blocks ?? []
       stack.push(item)
     }
     startBlock("")
@@ -376,6 +466,7 @@ export function htmlToMarkdown(html: string): string {
     if (top().kind === "cell") { add("`", body); flush(top()); return }
     const f = sink()
     flush(f)
+    endLabel(f)
     const fence = "`".repeat(Math.max(3, longestRun(body) + 1))
     f.blocks.push({ text: `${fence}${lang}\n${body}\n${fence}`, kind: "text" })
   }
@@ -392,6 +483,7 @@ export function htmlToMarkdown(html: string): string {
     const f = top()
     if (tag === "a" || MARKS.has(tag)) {
       const to = sink()
+      opened(sideOf(tag))
       const link = tag === "a" ? to.inline.findIndex((x) => x.tag === "a") : -1
       if (link > 0) closeInlineTo(to, link) // a link can't hold another
       if (to.inline.length > MAX_INLINE) return
@@ -403,14 +495,14 @@ export function htmlToMarkdown(html: string): string {
       const at = attributes(raw)
       const file = /^data:/i.test(at.get("src") ?? "") ? "" : (at.get("src") ?? "").replace(/[?#].*$/, "").split("/").pop() ?? ""
       const alt = collapse(at.get("alt") ?? file).trim()
-      if (alt) add("=", `[image: ${escapeText(alt)}]`)
-      else if (!at.has("alt")) add("=", "[image]")
+      if (alt) atom(`[image: ${escapeText(alt)}]`)
+      else if (!at.has("alt")) atom("[image]")
     } else if (tag === "input") {
       const at = attributes(raw)
-      if (at.get("type")?.toLowerCase() === "submit") add("=", `[button: ${escapeText(collapse(at.get("value") ?? "Submit").trim())}]`)
+      if (at.get("type")?.toLowerCase() === "submit") atom(`[button: ${escapeText(collapse(at.get("value") ?? "Submit").trim())}]`)
     } else if (tag === "hr") {
       startBlock("")
-      if (top().kind !== "cell") sink().blocks.push({ text: "---", kind: "text" })
+      if (top().kind !== "cell") { const to = sink(); endLabel(to); to.blocks.push({ text: "---", kind: "text" }) }
     } else if (tag === "pre") {
       startBlock("")
       pre = { text: [], lang: language(raw) }
@@ -436,6 +528,7 @@ export function htmlToMarkdown(html: string): string {
         if (f.kind === "item") pop()
         if (top().kind !== "list") startBlock("")
         stack.push(frame("item"))
+        apart()
       }
     } else if (tag === "table") {
       if (f.kind === "cell") { f.nested++; startBlock(""); return } // a table in a cell is written as its text
@@ -456,9 +549,12 @@ export function htmlToMarkdown(html: string): string {
       else if (tag === "caption") stack.push(frame("cell"))
       else { table.inHead = tag === "thead"; table.row = undefined }
     } else if (BLOCKS.has(tag)) {
+      if (tag === "dt" || tag === "dd") endTerm(f)
       startBlock(tag, tag !== "p")
+      if (tag === "dt" && f.kind !== "list" && f.kind !== "table") { endLabel(f, false); f.term = f.blocks.length }
       if (tag === "summary" && top().kind !== "list" && top().kind !== "table" && top().inline.length <= MAX_INLINE) top().inline.push(inlineOf(tag, "**"))
-    }
+    } else if (NO_SIDE.has(tag)) apart()
+    else opened(sideOf(tag))
   }
 
   function closeTag(tag: string) {
@@ -471,7 +567,7 @@ export function htmlToMarkdown(html: string): string {
     const f = top()
     if (tag === "a" || MARKS.has(tag)) {
       const to = sinkIfText()
-      for (let i = to.inline.length - 1; i > 0; i--) if (to.inline[i]!.tag === tag) { closeInlineTo(to, i); return }
+      for (let i = to.inline.length - 1; i > 0; i--) if (to.inline[i]!.tag === tag) { closeInlineTo(to, i); ended(tag, sideOf(tag)); return }
     } else if (HEADING.test(tag)) {
       endBlock("h")
     } else if (tag === "blockquote") {
@@ -492,12 +588,14 @@ export function htmlToMarkdown(html: string): string {
       top().row = undefined
       if (tag === "thead") top().inHead = false
     } else if (BLOCKS.has(tag)) endBlock(tag)
+    else if (NO_SIDE.has(tag)) apart()
+    else ended(tag, sideOf(tag))
   }
 
   function text(s: string) {
     if (!s) return
     if (pre) { pre.text.push(decode(s)); return }
-    if (!/[^ \t\n\f\r]/.test(s)) { if (sinkIfText().dirty) add("", " "); return }
+    if (!/[^ \t\n\f\r]/.test(s)) { if (sinkIfText().dirty) add("", " "); else if (last === "text") last = ""; return }
     add("", decode(s))
   }
 
@@ -597,7 +695,7 @@ export function htmlToMarkdown(html: string): string {
       if (m?.[0][1] === "/") {
         // The label is the button's text, without the tags in it.
         const label = collapse(decode(src.slice(at, Math.min(m.index, at + 10_000)).replace(/<!--[\s\S]*?-->|<(svg|style)\b[\s\S]*?<\/\1\s*>|<\/?[a-zA-Z][^<>]*>?/gi, " "))).trim()
-        if (label) { if (pre) pre.text.push(`[button: ${label}]`); else add("=", `[button: ${escapeText(label)}]`) }
+        if (label) { if (pre) pre.text.push(`[button: ${label}]`); else atom(`[button: ${escapeText(label)}]`) }
         at = tagEnd(m.index + m[0].length) + 1
       }
       continue
@@ -609,6 +707,7 @@ export function htmlToMarkdown(html: string): string {
   while (stack.length > 1) pop()
   const root = stack[0]!
   flush(root)
+  endTerm(root); endLabel(root, false)
   if (title && !sawH1) root.blocks.unshift({ text: `# ${escapeText(title)}${title.endsWith("#") ? " #" : ""}`, kind: "text" })
   const out = joinBlocks(root.blocks)
   return out && out + "\n"

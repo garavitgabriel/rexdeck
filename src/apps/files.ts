@@ -10,8 +10,9 @@
 // shows the newest markdown and HTML files under the same folders instead, read again every 10 seconds.
 // Right: the open file. Markdown is rendered; HTML is shown as text; code gets colours and line numbers; other
 // text is shown as it is. o opens the file in its own app (HTML in the browser), e in your editor in a new pane.
-// l and h list a page's links and headings; Backspace goes back to the file before. Your own keys come from
-// config.json → files.commands: a shell command on the open file, or text for a Claude session you pick.
+// l and h list a page's links and headings; Backspace goes back to the file before. s lets go of the mouse and hides the
+// tree, so the terminal's own selection works on the page; c copies the file, C one of the page's code blocks. Your own
+// keys come from config.json → files.commands: a shell command on the open file, or text for a Claude session you pick.
 // The open file is checked once a second by path (time, size, inode), so a save that replaces the file
 // is seen too. `--open FILE` is what v passes to the copy it starts, so the same file is open there.
 
@@ -29,7 +30,7 @@ import { recentFiles, type RecentFile } from "../recent.ts"
 
 // tui reads a plain number as a 256-palette index; truecolor must be "#rrggbb".
 const hex = (n: number) => `#${n.toString(16).padStart(6, "0")}` as `#${string}`
-const C = { bg: 0x0b0d10, card: 0x14171c, sel: 0x1c2633, text: 0xeceff4, sub: 0x9aa3ae, faint: 0x5b6470, rule: 0x232830, accent: 0x7cc4ff, badge: 0xb18cff, code: 0xffcf70 }
+const C = { bg: 0x0b0d10, card: 0x14171c, sel: 0x1c2633, text: 0xeceff4, sub: 0x9aa3ae, faint: 0x5b6470, rule: 0x232830, accent: 0x7cc4ff, badge: 0xb18cff, code: 0xffcf70, italic: 0xd9c8f5 }
 const SYNTAX: Record<Kind, number> = { plain: C.text, keyword: C.badge, string: 0x8fd6a0, comment: 0x7a8594, number: C.code, key: C.accent, punct: C.sub }
 
 const CFG = loadConfig().files
@@ -39,7 +40,7 @@ const labelOf = (k: string, c: FileCommand) => String(c.label ?? k)
 const MAX = 2 * 1024 * 1024
 const NARROW = 90 // columns under which one pane shows at a time
 const FRONT = 6 // frontmatter lines shown above a page
-const LONG = 20_000 // characters in a paragraph; tui's layout time grows with the square of it
+const LONG = 20_000 // characters in a text; the time tui takes to read its marks grows with the square of it
 const RECENT_EVERY = 10_000
 const HIDE = new Set(["node_modules", ".git", ...CFG.ignore])
 const MARKDOWN = new Set([".md", ".markdown"])
@@ -156,7 +157,7 @@ type Doc = {
   body: string; count: number
   /** Lines of the source before the body. A "line" below is a source line, or in an HTML page a line of its body. */
   skip: number
-  outline?: { heads: Heading[]; links: Link[] }
+  page?: Page; outline?: { heads: Heading[]; links: Link[] }
   /** Asked for since the last frame: the line to go to (-1: none), and how many headings on (+) or back (-). */
   jump: number; step: number
   /** The line last jumped to, marked in the margin until you scroll; -1 for none. */
@@ -198,8 +199,9 @@ function outline(d: Doc) {
   if (d.outline) return d.outline
   const page = d.kind === "markdown" || d.kind === "html"
   // The empty line on top keeps a page that opens with a --- rule from being read as frontmatter.
+  const text = "\n" + pageOf(d).clean
   const at = <T extends { line: number }>(all: T[]) => all.map((x) => ({ ...x, line: x.line - 1 + d.skip }))
-  return d.outline = { heads: page ? at(headings("\n" + d.body)) : [], links: page ? at(links("\n" + d.body, d.path)) : [] }
+  return d.outline = { heads: page ? at(headings(text)) : [], links: page ? at(links(text, d.path)) : [] }
 }
 
 /** The line an anchor stands for; -1 when the file has no such place. */
@@ -241,7 +243,7 @@ function load(d: Doc) {
   const sig = st ? `${st.mtimeMs}:${st.size}:${st.ino}` : "gone"
   if (sig === d.sig) return
   const name = basename(d.path)
-  Object.assign(d, { sig, version: d.version + 1, at: st?.mtimeMs ?? 0, source: "", front: [], body: "", count: 0, skip: 0, outline: undefined, mark: -1, say: "" })
+  Object.assign(d, { sig, version: d.version + 1, at: st?.mtimeMs ?? 0, source: "", front: [], body: "", count: 0, skip: 0, page: undefined, outline: undefined, mark: -1, say: "" })
   if (!st) { d.say = d.seen ? `${name} was deleted. It shows here again if it comes back.` : `There is no ${name} here yet. It shows when it appears.`; return }
   d.seen = true
   if (!st.isFile()) { d.say = `${name} isn't a regular file, so it isn't shown.`; return }
@@ -262,17 +264,391 @@ function load(d: Doc) {
   if (fm) { d.front = fm[1]!.split("\n").filter((l) => l.trim()); d.body = d.source.slice(fm[0].length); d.skip = fm[0].split("\n").length - 1 }
 }
 
-// ── laying a file out ────────────────────────────────────────────────────────────────────
-const MD_THEME: Theme = { ...defaultTheme, primary: { fg: hex(C.accent), bold: true }, heading: { fg: "#ffffff", bold: true }, muted: { fg: hex(C.faint) }, code: { fg: hex(C.code) }, link: { fg: hex(C.accent), underline: true } }
+// ── a page's blocks ──────────────────────────────────────────────────────────────────────
+// tui's markdown renderer lays out whole pages, but it moves a long path to a line of its own and squeezes tables
+// without end. So the blocks are read and laid out here, and tui reads the text in them: bold, code, links.
+/** A line of the page and its number in d.body. */
+type Src = { t: string; n: number }
+/** `n` is the line it starts on, `gap` whether an empty line stands before it. */
+type Block = { n: number; gap: boolean } & (
+  | { k: "text"; parts: string[] } // one for each hard line break, and one more
+  | { k: "head"; level: number; text: string }
+  | { k: "code"; lang: string; lines: string[] }
+  | { k: "table"; rows: string[][] }
+  | { k: "quote"; kids: Block[] }
+  | { k: "list"; items: { mark: string; kids: Block[] }[] }
+  | { k: "rule" })
+type Page = { blocks: Block[]; /** The body with its comments taken out, line for line. */ clean: string }
 
-/** createMarkdown's rows on this view's background: it leaves plain text and padding in the terminal's default colours. */
-function render(frame: Frame, theme: Theme, source: string, w: number): Line[] {
-  const style = (i: StyleInput) => frame.styles.style({ ...i, fg: i.fg ?? hex(C.text), bg: i.bg ?? hex(C.bg) })
-  const plain = style({})
-  return createMarkdown({ ...frame.styles, style }, theme).lines(source, w).map((row) => row.map((s) => (s.style === 0 ? { text: s.text, style: plain } : s)))
+const HEADING = /^ {0,3}(#{1,6})(?:[ \t]+(.*))?$/
+const FENCE = /^( {0,3})(`{3,}(?=[^`]*$)|~{3,})(.*)$/
+const ANY_FENCE = /^[\s>]*(?:(?:[-*+]|\d{1,9}[.)])\s+)*(`{3,}(?=[^`]*$)|~{3,})(.*)$/ // in a quote or an item too
+const RULE = /^ {0,3}([-*_])(?:\s*\1){2,}\s*$/
+const QUOTE = /^ {0,3}> ?(.*)$/
+const ITEM = /^( {0,12})([-*+]|\d{1,9}[.)])(?:\s+(.*))?$/
+const NESTED = 16 // deeper quotes and lists are laid out as text
+const BULLETS = ["•", "◦", "▪"]
+
+/** The lines of a page without its comments. One that isn't closed is text: it would hide the rest of the page. */
+function pageLines(body: string, comments: boolean): Src[] {
+  const out: Src[] = [], lastEnd = comments ? body.lastIndexOf("-->") : -1
+  let fence = "", hidden = false, at = 0
+  body.split("\n").forEach((l, n) => {
+    const from = at
+    at += l.length + 1
+    let cut = 0 // how much of the line is behind us
+    if (hidden) {
+      const end = l.indexOf("-->")
+      if (end < 0) return
+      hidden = false
+      cut = end + 3
+      if (!l.slice(cut).trim()) return
+    }
+    const m = cut ? null : l.match(ANY_FENCE)
+    if (fence) {
+      if (m && m[1]!.startsWith(fence) && !m[2]!.trim()) fence = ""
+      out.push({ t: l, n })
+      return
+    }
+    if (m) fence = m[1]!
+    let t = ""
+    while (!m && from + cut < lastEnd && l.includes("<!--", cut)) {
+      // Not in a code span, and not escaped.
+      const open = l.length > LONG ? l.indexOf("<!--", cut) : [...l.slice(cut).matchAll(/\\.|(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)|<!--/g)].find((x) => x[0] === "<!--")?.index
+      if (open === undefined) break
+      const start = l.length > LONG ? open : cut + open
+      if (from + start > lastEnd) break
+      t += l.slice(cut, start)
+      const end = l.indexOf("-->", start + 4)
+      cut = end < 0 ? l.length : end + 3
+      if (end < 0) { hidden = true; break }
+    }
+    t += l.slice(cut)
+    if (cut) t = t.trimEnd()
+    out.push({ t: t.replace(/^[ \t]+/, (s) => " ".repeat(columns(s))), n })
+  })
+  return out
+}
+/** Columns of leading white space, a tab going on to the next fourth one. */
+function columns(space: string) {
+  let n = 0
+  for (const c of space) n += c === "\t" ? 4 - (n % 4) : 1
+  return n
+}
+const indentOf = (t: string) => columns(t.match(/^[ \t]*/)![0])
+/** A line without its first `by` columns of white space. */
+function dedent(t: string, by: number) {
+  let n = 0, i = 0
+  while (n < by && (t[i] === " " || t[i] === "\t")) n += t[i++] === "\t" ? 4 - (n % 4) : 1
+  return " ".repeat(Math.max(0, n - by)) + t.slice(i)
 }
 
-/** `at` is the first row of each line that starts one: every line of code and plain text, a page's headings. */
+/** A table row's cells, cut at the pipes that aren't escaped. */
+function cellsOf(line: string): string[] {
+  const row = line.trim().replace(/^\|/, "").replace(/(?<!\\)\|$/, "")
+  return row.split(/(?<!\\)\|/).map((c) => c.replace(/\\\|/g, "|").trim())
+}
+const isTable = (src: Src[], i: number) => {
+  const line = src[i]!.t, under = src[i + 1]?.t ?? ""
+  if (!line.includes("|") || !under.includes("-") || !/^[\s|:-]+$/.test(under)) return false
+  const marks = cellsOf(under)
+  return marks.every((c) => /^:?-+:?$/.test(c)) && marks.length === cellsOf(line).length
+}
+/** Whether a line ends the paragraph above it. A number does only as 1., so a sentence may wrap before "1986.". */
+const interrupts = (src: Src[], i: number) => {
+  const t = src[i]!.t
+  return HEADING.test(t) || FENCE.test(t) || QUOTE.test(t) || RULE.test(t) || /^ *(?:[-*+]|1[.)])\s+\S/.test(t) || isTable(src, i)
+}
+
+function blocksOf(src: Src[], nesting = 0): Block[] {
+  const out: Block[] = []
+  let gap = false
+  const add = (n: number, b: Omit<Extract<Block, { k: "text" }>, "n" | "gap"> | Record<string, unknown>) => { out.push({ n, gap, ...b } as Block); gap = false }
+  for (let i = 0; i < src.length;) {
+    const { t, n } = src[i]!
+    if (!t.trim()) { gap = true; i++; continue }
+    if (nesting >= NESTED) {
+      const from = i
+      while (i < src.length && src[i]!.t.trim()) i++
+      add(n, { k: "text", parts: hardLines(src.slice(from, i)) })
+      continue
+    }
+    const fence = t.match(FENCE)
+    if (fence) {
+      const lines: string[] = [], close = fence[2]!
+      for (i++; i < src.length; i++) {
+        const end = src[i]!.t.trim()
+        if (end.startsWith(close) && !end.replaceAll(close[0]!, "") && indentOf(src[i]!.t) < 4) break
+        lines.push(dedent(src[i]!.t, fence[1]!.length))
+      }
+      i++
+      add(n, { k: "code", lang: fence[3]!.trim().split(/\s/)[0]!, lines })
+      continue
+    }
+    const head = t.match(HEADING)
+    if (head) { add(n, { k: "head", level: head[1]!.length, text: (head[2] ?? "").trimEnd().replace(/(?:^|[ \t]+)#+$/, "") }); i++; continue }
+    if (RULE.test(t)) { add(n, { k: "rule" }); i++; continue }
+    if (QUOTE.test(t)) {
+      const inner: Src[] = []
+      for (; i < src.length && src[i]!.t.trim(); i++) {
+        const q = src[i]!.t.match(QUOTE)
+        if (!q && interrupts(src, i)) break
+        inner.push({ t: q ? q[1]! : src[i]!.t, n: src[i]!.n })
+      }
+      add(n, { k: "quote", kids: blocksOf(inner, nesting + 1) })
+      continue
+    }
+    const first = t.match(ITEM)
+    if (first) {
+      const kind = (mark: string) => mark.slice(-1), items: { mark: string; kids: Block[] }[] = []
+      for (let item: RegExpMatchArray | null = first; item && kind(item[2]!) === kind(first[2]!);) {
+        const indent = item[1]!.length, under = indent + item[2]!.length + 1
+        const task = item[3]?.match(/^\[([ xX])\]\s+/), content = (item[3] ?? "").slice(task?.[0].length ?? 0)
+        const inner: Src[] = [{ t: content, n: src[i]!.n }]
+        let open = content.trim() ? content : "", inFence = content.match(FENCE)?.[2] ?? "" // the text a line may go on from
+        let next = i + 1
+        for (; next < src.length; next++) {
+          const l = src[next]!.t, cols = indentOf(l)
+          if (!l.trim()) {
+            // An empty line ends the item, unless the next text is indented under it.
+            let after = next + 1
+            while (after < src.length && !src[after]!.t.trim()) after++
+            if (after >= src.length || indentOf(src[after]!.t) < under) break
+            open = ""
+          } else if (cols < under) {
+            // A list two columns in is meant to be under the item, also under "1. ". Other text goes on from the line before.
+            const sub = !inFence && cols >= indent + 2 && ITEM.test(l)
+            if (!sub && (inFence || !open || HEADING.test(open) || ITEM.test(l) || interrupts(src, next))) break
+          }
+          const d = dedent(l, under), f = d.match(FENCE)
+          if (inFence) { if (d.trim().startsWith(inFence)) inFence = "" } else if (f) inFence = f[2]!
+          inner.push({ t: d, n: src[next]!.n })
+          open = inFence || f ? "" : d.trim() ? d : open
+        }
+        items.push({ mark: task ? (task[1] === " " ? "☐" : "☑") : /\d/.test(item[2]!) ? item[2]! : "", kids: blocksOf(inner, nesting + 1) })
+        i = next
+        while (next < src.length && !src[next]!.t.trim()) next++
+        item = src[next]?.t.match(ITEM) ?? null
+        if (item && RULE.test(src[next]!.t)) item = null
+        if (item && kind(item[2]!) === kind(first[2]!)) i = next
+      }
+      add(n, { k: "list", items })
+      continue
+    }
+    if (isTable(src, i)) {
+      const rows = [cellsOf(t)]
+      for (i += 2; i < src.length && src[i]!.t.includes("|"); i++) rows.push(cellsOf(src[i]!.t))
+      add(n, { k: "table", rows })
+      continue
+    }
+    const from = i
+    for (i++; i < src.length && src[i]!.t.trim() && !interrupts(src, i);) i++
+    add(n, { k: "text", parts: hardLines(src.slice(from, i)) })
+  }
+  return out
+}
+/** A paragraph's lines as one text for each hard break: a line that ends in two spaces or a backslash. */
+function hardLines(src: Src[]): string[] {
+  const parts: string[][] = [[]]
+  src.forEach(({ t }, i) => {
+    const hard = / {2}$|\\$/.test(t) && i < src.length - 1
+    parts.at(-1)!.push(hard ? t.trim().replace(/\\$/, "") : t.trim())
+    if (hard) parts.push([])
+  })
+  return parts.map((p) => p.join(" "))
+}
+
+/** The open page as blocks; none for code and plain text. */
+function pageOf(d: Doc): Page {
+  if (d.page) return d.page
+  if (d.kind !== "markdown" && d.kind !== "html") return d.page = { blocks: [], clean: "" }
+  const src = pageLines(d.body, d.kind === "markdown"), clean: string[] = Array(d.body.split("\n").length).fill("")
+  for (const { t, n } of src) clean[n] = t
+  return d.page = { blocks: blocksOf(src), clean: clean.join("\n") }
+}
+/** Every block of a page, the ones in quotes and lists after the one they are in. */
+function* everyBlock(blocks: Block[]): Generator<Block> {
+  for (const b of blocks) {
+    yield b
+    if (b.k === "quote") yield* everyBlock(b.kids)
+    if (b.k === "list") for (const item of b.items) yield* everyBlock(item.kids)
+  }
+}
+/** A web page that is mostly layout: many texts under four words, and hardly a sentence. Headings and tables don't count. */
+function mostlyLayout(blocks: Block[]): boolean {
+  let short = 0, sentences = 0
+  for (const b of everyBlock(blocks)) for (const part of b.k === "text" ? b.parts : []) {
+    const said = part.replace(/\]\([^()\s]*\)/g, "]"), words = said.match(/[\p{L}\p{N}][\p{L}\p{N}'’.,-]*/gu)?.length ?? 0
+    if (words > 0 && words < 4) short++
+    else if (words >= 6 && /[.!?…]["”’)*_]*$/.test(said)) sentences++
+  }
+  return short >= 12 && short >= sentences * 4
+}
+
+// ── laying a file out ────────────────────────────────────────────────────────────────────
+const MD_THEME: Theme = { ...defaultTheme, primary: { fg: hex(C.accent), bold: true }, heading: { fg: "#ffffff", bold: true }, muted: { fg: hex(C.faint) }, code: { fg: hex(C.code), bg: hex(C.card) }, link: { fg: hex(C.accent), underline: true } }
+
+const SEPARATORS = "/-_."
+/** How much of all[from, end) fits in `room` columns: up to `to`. `cut` is the last place in it after a / - _ or . that
+ *  isn't between two digits, `digits` the last one that is; 0 for none. */
+function measure(all: string, from: number, end: number, room: number) {
+  let to = from, width = 0, cut = 0, digits = 0
+  while (to < end) {
+    const c = clusterAt(all, to)
+    if (width + clusterWidth(c) > room) break
+    width += clusterWidth(c)
+    to = clusterEnd(c)
+    if (to - from < 3 || end - to < 2 || !SEPARATORS.includes(all[to - 1]!) || SEPARATORS.includes(all[to]!)) continue
+    if (all[to - 1] !== "/" && /\d/.test(all[to - 2]!) && /\d/.test(all[to]!)) digits = to
+    else cut = to
+  }
+  return { to, width, cut, digits }
+}
+
+/** Text in rows of at most `w` columns, each as full as it gets. A word of up to `keep` columns that doesn't fit goes to
+ *  the next row whole. A longer one, a path or a URL, is cut after a / - _ or .; one without any goes to the next row
+ *  too, and is cut at the edge only when it is wider than a row. */
+function fill(spans: Line, w: number, keep = Math.min(16, Math.floor(w / 3))): Line[] {
+  const all = spans.map((s) => s.text).join(""), starts: number[] = [], rows: Line[] = []
+  spans.reduce((n, s) => { starts.push(n); return n + s.text.length }, 0)
+  let row: Line = [], used = 0, p = 0
+  const add = (from: number, to: number) => {
+    while (from < to) {
+      while (p + 1 < spans.length && starts[p + 1]! <= from) p++
+      const end = Math.min(to, starts[p + 1] ?? all.length), style = spans[p]!.style, last = row.at(-1)
+      if (last?.style === style) last.text += all.slice(from, end)
+      else row.push({ text: all.slice(from, end), style })
+      from = end
+    }
+  }
+  for (const m of all.matchAll(/[^ \t\n]+/g)) {
+    const end = m.index + m[0].length
+    for (let at = m.index; at < end;) {
+      const space = used && at === m.index ? 1 : 0, room = w - used - space, here = measure(all, at, end, room)
+      let to = here.to
+      if (to < end) {
+        const own = measure(all, at, end, w) // on a row of its own
+        if (used && measure(all, at, end, keep).to === end) to = at
+        else if (here.cut) to = here.cut
+        else if (own.to === end) to = at
+        else if (here.digits) to = here.digits
+        else if (used && (own.cut || room < 4)) to = at
+      }
+      if (to === at && !used) to = clusterEnd(clusterAt(all, at)) // a character wider than the row
+      if (to > at) { add(at - space, to); used += space + measure(all, at, to, Infinity).width }
+      at = to
+      if (at < end) { rows.push(row); row = []; used = 0 }
+    }
+  }
+  if (row.length || !rows.length) rows.push(row)
+  return rows
+}
+
+/** The page's rows. `at` gets the row each block starts on, by its line. */
+function pageRows(frame: Frame, d: Doc, w: number, at: number[]): Line[] {
+  const style = (i: StyleInput) => frame.styles.style({ ...i, bg: i.bg ?? hex(C.bg) })
+  /** A way to draw text: tui's inline markdown over a base style. Bold and italic have a colour too: not every font has them. */
+  const look = (base: StyleInput) => {
+    const own = (i: StyleInput) => style({ ...i, bold: i.bold || base.bold, fg: i.fg ?? base.fg ?? (i.bold ? "#ffffff" : i.italic ? hex(C.italic) : hex(C.text)) })
+    return { plain: own({}), md: createMarkdown({ ...frame.styles, style: own }, MD_THEME) }
+  }
+  type Look = ReturnType<typeof look>
+  const body = look({}), quoted = look({ fg: hex(C.sub) }), strong = look({ bold: true, fg: "#ffffff" }), title = look({ bold: true, fg: hex(C.accent) })
+  const faint = style({ fg: hex(C.faint) }), rule = style({ fg: hex(C.rule) }), code = style({ fg: hex(C.code) }), blank = style({})
+  const gapOf = (n: number): Line[number] => ({ text: " ".repeat(n), style: blank })
+
+  /** Text on one row, however long. The mark in front keeps tui from reading "- a" or "# 5" in a table cell as a block. */
+  const inline = (source: string, look: Look): Line => {
+    if (source.length > LONG) {
+      // Without the renderer nothing takes out the backslashes htmlToMarkdown wrote.
+      const t = d.kind === "html" ? source.replace(/\\([!-/:-@[-`{-~]|$)/g, "$1") : source
+      return [{ text: t.replace(/\s+/g, " "), style: look.plain }]
+    }
+    const [first, ...rest] = look.md.lines("\u2060" + source, 1e9)[0]!
+    return [{ ...first!, text: first!.text.slice(1) }, ...rest].filter((s) => s.text)
+  }
+  /** A text's lines, cut at each <br>. A [[wiki link]] is shown as its name, a picture as [image: its text]. */
+  const parts = (source: string): string[] => {
+    if (d.kind === "html" || source.length > LONG || !/<br|\[\[|!\[/i.test(source)) return [source]
+    return source.replace(/\\[\s\S]|(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)|<br\s*\/?>|\[\[([^[\]|]+)(?:\\?\|([^[\]]*))?\]\]|!\[([^[\]]*)\]\([^()]*\)/gi, (m, _, page, name, alt) =>
+      page ? `[${(name || page).trim()}](#)` : alt !== undefined ? `\\[image${alt ? ": " + alt : ""}\\]` : /^<br/i.test(m) ? "\n" : m).split("\n").map((t) => t.trim())
+  }
+  const flow = (source: string, look: Look, w: number, keep?: number) => parts(source).flatMap((t) => fill(inline(t, look), w, keep))
+  const prefixed = (rows: Line[], first: Line[number], rest: Line[number]): Line[] => rows.map((r, i) => [i ? rest : first, ...r])
+
+  const table = (rows: string[][], look: Look, w: number): Line[] => {
+    const count = Math.max(...rows.map((r) => r.length)), room = w - 3 * (count - 1)
+    const cells = rows.map((r, y) => Array.from({ length: count }, (_, x) => parts(r[x] ?? "").map((t) => inline(t, y ? look : strong))))
+    const said = cells.map((r) => r.map((c) => c.map((l) => l.map((s) => s.text).join(""))))
+    const natural = Array.from({ length: count }, (_, x) => Math.max(1, ...said.map((r) => Math.max(...r[x]!.map((t) => widthOf(t))))))
+    // A column gives up its spare columns, down to its longest word and at least 6: no word is cut that has no / - _ or .
+    const least = natural.map((n, x) => Math.min(n, Math.max(6, ...said.flatMap((r) => r[x]!.flatMap((t) => (t.match(/[^\s/_.-]*[/_.-]+|[^\s/_.-]+/g) ?? []).map((p) => Math.min(16, widthOf(p))))))))
+    if (least.reduce((a, b) => a + b, 0) > room) {
+      if (rows.length === 1) return said[0]!.flatMap((c) => prefixed(fill([{ text: c.join(" "), style: strong.plain }], w - 2), { text: "• ", style: faint }, gapOf(2)))
+      return cells.slice(1).flatMap((r) => r.map((cell, x): Line[] => {
+        const name = said[0]![x]!.join(" ").trim(), value = cell.flatMap((l, i) => (i ? [{ text: " ", style: look.plain }, ...l] : l))
+        if (!value.some((s) => s.text.trim())) return []
+        return prefixed(fill(name ? [{ text: `${name}: `, style: strong.plain }, ...value] : value, w - 4), gapOf(2), gapOf(4))
+      }).flat().map((row, i): Line => (i ? row : [{ text: "• ", style: faint }, ...row.slice(1)])))
+    }
+    const widths = natural.map((n) => Math.min(n, Math.max(1, w)))
+    for (let over = widths.reduce((a, b) => a + b, 0) - room; over > 0; over--) {
+      let widest = -1
+      widths.forEach((n, x) => { if (n > least[x]! && (widest < 0 || n > widths[widest]!)) widest = x })
+      widths[widest]!--
+    }
+    const line = (style: number): Line => [{ text: widths.map((n) => "─".repeat(n)).join("─┼─"), style }]
+    const drawn = cells.map((r) => {
+      const wrapped = r.map((c, x) => c.flatMap((l) => fill(l, widths[x]!, widths[x]!))), height = Math.max(...wrapped.map((c) => c.length))
+      return Array.from({ length: height }, (_, y): Line => wrapped.flatMap((c, x): Line => {
+        const row = c[y] ?? [], pad = widths[x]! - widthOf(row.map((s) => s.text).join(""))
+        return [...(x ? [{ text: " │ ", style: faint }] : []), ...row, ...(x < count - 1 && pad > 0 ? [gapOf(pad)] : [])]
+      }))
+    })
+    // Rows that take several lines need a line between them to be told apart.
+    const tall = drawn.slice(1).some((r) => r.length > 1)
+    return drawn.flatMap((r, y) => (y === 0 ? [...r, line(faint)] : tall && y > 1 ? [line(rule), ...r] : r))
+  }
+
+  /** Code between its characters, two columns in; a row that goes on from the one before starts with ↪. */
+  const codeBlock = (lines: string[], w: number): Line[] => lines.flatMap((l) => {
+    const t = l.replace(/\t/g, "  "), rows: Line[] = []
+    for (let from = 0; from < t.length || !rows.length;) {
+      const to = Math.max(measure(t, from, t.length, w - 2).to, from < t.length ? clusterEnd(clusterAt(t, from)) : 0)
+      rows.push([from ? { text: "↪ ", style: faint } : gapOf(2), { text: t.slice(from, to), style: code }])
+      from = to
+    }
+    return rows
+  })
+
+  const lay = (blocks: Block[], w: number, look: Look, depth: number, above: number): Line[] => {
+    const out: Line[] = []
+    blocks.forEach((b, i) => {
+      const before = blocks[i - 1], ruled = before?.k === "head" && before.level < 3
+      if (before && (b.k === "head" || (!ruled && (!depth || b.gap || before.k === "head")))) out.push([])
+      const row = above + out.length
+      at[b.n] = row
+      const push = (rows: Line[]) => { for (const r of rows) out.push(r) }
+      if (b.k === "text") for (const t of b.parts) push(flow(t, look, w))
+      else if (b.k === "head") {
+        push(flow(b.text, b.level < 3 ? title : strong, w))
+        if (b.level < 3) out.push([{ text: (b.level === 1 ? "━" : "─").repeat(w), style: faint }])
+      } else if (b.k === "code") push(codeBlock(b.lines, w))
+      else if (b.k === "rule") out.push([{ text: "─".repeat(w), style: faint }])
+      else if (b.k === "table") push(table(b.rows, look, w))
+      else if (b.k === "quote") { const bar = { text: "│ ", style: faint }; push(prefixed(lay(b.kids, Math.max(4, w - 2), quoted, depth, row), bar, bar)) }
+      else for (const item of b.items) {
+        const mark = `${item.mark || BULLETS[depth % BULLETS.length]} `, wide = widthOf(mark)
+        const rows = lay(item.kids, Math.max(4, w - wide), look, depth + 1, above + out.length)
+        push(prefixed(rows.length ? rows : [[]], { text: mark, style: style({ fg: hex(C.sub) }) }, gapOf(wide)))
+      }
+    })
+    return out
+  }
+  return lay(pageOf(d).blocks, Math.max(4, w), body, 0, 0)
+}
+
+/** `at` is the first row of each line that starts one: every line of code and plain text, a page's blocks. */
 let laid = { key: "", path: "", lines: [] as Line[], at: [] as number[] }
 function layout(frame: Frame, d: Doc, w: number): Line[] {
   const key = [d.path, d.version, d.raw, w].join("\0")
@@ -294,66 +670,15 @@ function lay(frame: Frame, d: Doc, w: number, at: number[]): Line[] {
   if (d.raw || d.kind === "text") return plain(d.source, at)
   if (d.kind === "code") return codeRows(d, w, s, at)
   if (!d.body.trim()) return [note(d.kind === "html" ? "This page has no text of its own: o opens it, r shows its source." : "(only frontmatter: r shows it)")]
-  // Without the renderer nothing takes out the backslashes htmlToMarkdown wrote.
-  const long = (md: string) => plain(d.kind === "html" ? md.replace(/\\([!-/:-@[-`{-~]|$)/gm, "$1") : md)
   const more = d.front.length - FRONT
   const front = d.front.slice(0, FRONT).map(note)
   if (more > 0) front.push(note(`… ${more} more line${more === 1 ? "" : "s"} (r shows them)`))
   if (front.length) front.push([])
-  const rows: number[] = []
-  const page = markdownRows(d.body, outline(d).heads.map((h) => h.line - d.skip), rows, (md) => render(frame, MD_THEME, md, w), long)
+  if (d.kind === "html" && mostlyLayout(pageOf(d).blocks)) front.push(...wrap("this page is mostly layout · o opens it in the browser", w).map(note), [])
+  const rows: number[] = [], page = pageRows(frame, d, w, rows)
+  if (!page.length) page.push(note("(only comments: r shows them)"))
   rows.forEach((row, line) => { at[line + d.skip] = front.length + row })
   return front.concat(page)
-}
-
-const bare = (l: string) => l.replace(/^(?: {0,3}>)+ ?/, "") // a quote's line without its marks
-const HEADING = /^ {0,3}#{1,6}\s/
-const ITEM_OR_RULE = /^\s*(?:[-*+]|\d{1,9}[.)])(?:\s|$)|^ {0,3}([-*_])(?:\s*\1){2,}\s*$/
-const FENCE = /^(?:[\s>]|[-*+] |\d{1,9}[.)] )*(`{3,}|~{3,})/
-
-/** Where the block that starts at line `i` ends, and whether it has a paragraph too long for the renderer. */
-function blockAt(lines: string[], i: number): { end: number; long: boolean } {
-  const at = lines[i]!, fence = at.match(FENCE)?.[1]
-  let end = i + 1
-  if (fence) {
-    while (end < lines.length && !lines[end]!.replace(/^[\s>]+/, "").startsWith(fence)) end++
-    return { end: end + 1, long: false }
-  }
-  if (at.includes("|") && /^[\s|:-]*-[\s|:-]*$/.test(lines[end] ?? "")) { // a table: each row by itself
-    while (lines[end]?.includes("|")) end++
-    return { end, long: lines.slice(i, end).some((l) => l.length > LONG) }
-  }
-  let size = at.length
-  const quoted = bare(at) !== at
-  if (!HEADING.test(bare(at))) for (; end < lines.length; end++) {
-    const l = lines[end]!, b = bare(l)
-    if (!b.trim() || HEADING.test(b) || ITEM_OR_RULE.test(b) || FENCE.test(b) || (b !== l && !quoted)) break
-    size += l.length + 1
-  }
-  return { end, long: size > LONG }
-}
-
-/** Markdown laid out by `render`, except its paragraphs over LONG characters, which go to `long`. It is cut at the
- *  headings, whose rows go into `at`: the renderer doesn't say where a line ended up. */
-function markdownRows(source: string, heads: number[], at: number[], render: (md: string) => Line[], long: (md: string) => Line[]): Line[] {
-  const lines = source.split("\n"), cuts = new Set(heads)
-  const out: Line[] = []
-  let from = 0
-  const add = (to: number, draw: (md: string) => Line[]) => {
-    const part = lines.slice(from, to).join("\n")
-    if (part.trim()) { if (out.length) out.push([]); for (const row of draw(part)) out.push(row) }
-    from = to
-  }
-  for (let i = 0; i < lines.length;) {
-    if (!lines[i]!.trim()) { i++; continue }
-    const block = blockAt(lines, i)
-    // An indented heading may belong to a list item, which a cut would break up.
-    if (cuts.has(i) && lines[i]!.startsWith("#")) { add(i, render); at[i] = out.length && out.length + 1 }
-    if (block.long) { add(i, render); add(block.end, long) }
-    i = block.end
-  }
-  add(lines.length, render)
-  return out
 }
 
 /** Text as it is: a line that fits is untouched, a longer one wraps under its own indent. */
@@ -409,6 +734,8 @@ const state = {
   /** Labels of your own commands that are still running. */
   running: [] as string[],
   doc: undefined as Doc | undefined, focus: "tree" as "tree" | "reader", narrow: false,
+  /** Select mode: the mouse is the terminal's, only the page shows, and nothing is drawn until a key is pressed. */
+  select: false,
   /** The row the cursor is on, by key, so rows that come and go above it don't move it; and its last index. */
   cur: keyOf(0, ROOTS[0]!), idx: 0, treeTop: 0, follow: true,
   /** The left pane shows the newest files, not the tree; `other` is the cursor of the one not shown. */
@@ -437,6 +764,7 @@ function view(frame: Frame) {
   const d = state.doc
   MAIN = main
   state.narrow = W < NARROW
+  frame.mouse = !state.select
 
   // Header.
   const x = text(frame, 1, head.y, " FILES ", s(C.bg, C.badge, { bold: true })) + 1
@@ -455,8 +783,11 @@ function view(frame: Frame) {
   } else {
     const [tree, line, body] = split(main, "columns", [clamp(Math.round(W * 0.26), 24, 44), 1, -1])
     state.tree = tree; state.body = body
-    for (let y = line.y; y < line.y + line.rows; y++) text(frame, line.x, y, "│", s(state.focus === "reader" ? C.accent : C.rule))
+    if (!state.select) for (let y = line.y; y < line.y + line.rows; y++) text(frame, line.x, y, "│", s(state.focus === "reader" ? C.accent : C.rule))
   }
+  // In select mode the page keeps its rows, as wide as they were, and moves to the left edge: a selection of whole lines
+  // holds page text only.
+  if (state.select) { state.tree = NONE; state.body = { ...state.body, x: main.x } }
   if (state.tree.rows) drawTree(frame, s)
   if (state.body.rows) drawReader(frame, s)
   if (state.help) return drawHelp(frame, main, foot.y, s)
@@ -469,15 +800,16 @@ function view(frame: Frame) {
     ...(page?.links.length ? ["l links"] : []), ...(page?.heads.length ? ["h headings"] : []),
     ...(d ? [...OWN].map(([k, c]) => `${k} ${truncate(labelOf(k, c), 20)}`) : []), ...(state.back.length ? ["⌫ back"] : []),
   ]
-  const keys = state.typing ? [state.recent ? "file name, in this list" : "file name, in the folders opened so far", "↑↓ move", "⏎ open", "esc clears"]
+  const keys = state.select ? ["select mode · s or esc to leave", "↑↓ scroll"]
+    : state.typing ? [state.recent ? "file name, in this list" : "file name, in the folders opened so far", "↑↓ move", "⏎ open", "esc clears"]
     : state.focus === "tree" ? ["↑↓ move", "⏎ open", ...(state.recent ? [] : ["← collapse"]), "/ filter", ...(state.filter ? ["x clears it"] : []), "w reader", other, ...mine, "v move", "q close", "? keys"]
     : ["↑↓ scroll", ...mine, ...(d && d.kind !== "text" ? [`r ${d.raw ? "rendered" : "raw"}`] : []),
-      ...(d ? [`o ${d.kind === "html" ? "browser" : "its app"}`, "e edit", "y copy path"] : []), `w ${state.recent ? "list" : "tree"}`, other, "g G ends", "v move", "q close", "? keys"]
+      ...(d ? [`o ${d.kind === "html" ? "browser" : "its app"}`, "e edit", "s select", "c copy", ...(page && codeBlocks(d).length ? ["C copy code"] : []), "y copy path"] : []), `w ${state.recent ? "list" : "tree"}`, other, "g G ends", "v move", "q close", "? keys"]
   const top = Math.min(d?.offset ?? 0, maxTop())
   const place = state.flash || busy() || (d && !d.say && state.body.rows && state.total > state.body.rows ? `${top + 1}–${Math.min(state.total, top + state.body.rows)} of ${state.total}` : "")
   // What doesn't fit goes, the last key (? lists them all) staying.
   const room = Math.max(0, W - widthOf(place) - 4)
-  while (keys.length > 2 && widthOf(keys.join(" · ")) > room) keys.splice(-2, 1)
+  while (keys.length > (state.select ? 1 : 2) && widthOf(keys.join(" · ")) > room) keys.splice(-2, 1)
   text(frame, 1, foot.y, truncate(keys.join(" · "), room), s(C.faint))
   if (place) text(frame, Math.max(1, W - widthOf(place) - 1), foot.y, truncate(place, W - 2), s(state.flash || busy() ? C.accent : C.faint, C.bg, { bold: !!state.flash }))
 }
@@ -522,7 +854,7 @@ function drawTree(frame: Frame, s: Style) {
 
 function drawReader(frame: Frame, s: Style) {
   const b = state.body
-  const area = { x: b.x + 2, y: b.y, columns: Math.max(1, b.columns - 4), rows: b.rows }
+  const area = { x: b.x + (state.select ? 0 : 2), y: b.y, columns: Math.max(1, b.columns - 4), rows: b.rows }
   if (!state.doc) {
     state.total = 0
     text(frame, area.x, area.y, truncate("Pick a file on the left: ↑↓ then ⏎.", area.columns), s(C.faint))
@@ -532,8 +864,15 @@ function drawReader(frame: Frame, s: Style) {
   state.total = lines.length
   land(state.doc)
   // The offset itself is left alone: a file caught half-written, or gone for a moment, comes back where you were.
-  drawLines(frame, area, lines, Math.min(state.doc.offset, maxTop()))
-  const y = state.doc.mark < 0 ? -1 : b.y + rowOf(state.doc.mark) - Math.min(state.doc.offset, maxTop())
+  const top = Math.min(state.doc.offset, maxTop())
+  if (state.select) {
+    // Line numbers aren't page text: they are left out, and the rows stay where they are.
+    const numbered = state.doc.kind === "code" && !state.doc.raw && !state.doc.say && state.doc.source.trim()
+    drawLines(frame, area, lines.slice(top, top + area.rows).map((r) => (numbered ? r.slice(1) : r)))
+    return
+  }
+  drawLines(frame, area, lines, top)
+  const y = state.doc.mark < 0 ? -1 : b.y + rowOf(state.doc.mark) - top
   if (y >= b.y && y < b.y + b.rows) text(frame, b.x, y, "▸", s(C.badge, C.bg, { bold: true }))
 }
 const maxTop = () => Math.max(0, state.total - state.body.rows)
@@ -569,6 +908,9 @@ const KEYS: [string, string][] = [
   ["o", "open the file in its own app: a web page in the browser"],
   ["e", "edit the file in your editor (files.editor, $VISUAL or $EDITOR), in a new pane"],
   ["t", "the tree, or the newest markdown and HTML files in its folders"],
+  ["s", "select mode: only the page shows and the terminal has the mouse, so a drag (a long press on a phone) selects its text; s or esc leaves"],
+  ["c", "copy the whole file, as it is on disk"],
+  ["C", "copy one of the page's code blocks: ⏎ copies the one you choose"],
   ["y", "copy the open file's path"],
   ["click / wheel", "select and open; scroll the pane under the pointer"],
   ["v", "move this view: right → below → left → above → tab (remembered)"],
@@ -616,12 +958,47 @@ const listBox = (main: Rect): Rect => { const top = state.list?.sub ? 3 : 2; ret
 const say = (m: string) => { state.flash = m; state.flashAt = Date.now() }
 function flash(m: string) { say(m); app.redraw() }
 
-/** Put text on the clipboard (macOS, Wayland or X), else ask the terminal to. */
-function copyText(t: string, frame: Frame) {
+/** Put text on the clipboard (macOS, Wayland or X), else ask the terminal to. pbcopy reads its input in the locale's
+ *  encoding, and a view opened by a ctrl+b key may have none: without UTF-8 an "é" would arrive as two other letters. */
+function copyText(t: string | Buffer, frame: Frame) {
   for (const [cmd, args] of [["pbcopy", []], ["/usr/bin/pbcopy", []], ["wl-copy", []], ["xclip", ["-selection", "clipboard"]]] as [string, string[]][]) {
-    try { execFileSync(cmd, args, { input: t, stdio: ["pipe", "ignore", "ignore"], timeout: 5000 }); return } catch {}
+    try { execFileSync(cmd, args, { input: t, stdio: ["pipe", "ignore", "ignore"], timeout: 5000, env: { ...process.env, LC_ALL: "en_US.UTF-8" } }); return } catch {}
   }
-  frame.copy(t)
+  frame.copy(t.toString())
+}
+const linesOf = (t: string) => { const n = t ? t.replace(/\n$/, "").split("\n").length : 0; return `${n} line${n === 1 ? "" : "s"}` }
+
+/** c: the whole file, byte for byte. */
+function copyFile(frame: Frame) {
+  const d = state.doc
+  if (!d) return flash("no file is open")
+  if (d.say) return flash("nothing copied: this file isn't shown")
+  try {
+    const bytes = readFileSync(d.path)
+    copyText(bytes, frame)
+    flash(`copied ${linesOf(bytes.toString())}`)
+  } catch (e) { flash(`nothing copied: ${basename(d.path)} can't be read (${(e as NodeJS.ErrnoException).code})`) }
+}
+
+/** The page's code blocks, each as it is written, without the marks of the list or quote it is in. */
+const codeBlocks = (d: Doc) => [...everyBlock(pageOf(d).blocks)].filter((b) => b.k === "code")
+/** C: the page's code blocks; ⏎ copies one. */
+function listCode(frame: Frame) {
+  const d = state.doc
+  if (!d) return flash("no file is open")
+  const all = codeBlocks(d)
+  if (!all.length) return flash(d.kind === "code" ? "this whole file is code: c copies it" : "no code blocks in this page")
+  openList(`CODE BLOCKS · ${all.length}`, "", "copy it", all.map((b): Choice => {
+    const source = b.lines.join("\n")
+    return { text: b.lines.find((l) => l.trim())?.trim().replace(/\t/g, " ") ?? "(empty)", note: [linesOf(source), b.lang].filter(Boolean).join(" · "), act: () => { copyText(source, frame); flash(`copied ${linesOf(source)}`) } }
+  }))
+}
+
+/** s: hand the mouse to the terminal and show the page alone, or take it back. */
+function selectMode(on: boolean) {
+  if (on && !state.doc) return flash("no file is open")
+  state.select = on
+  if (on) { state.focus = "reader"; state.flash = "" } else if (state.doc) load(state.doc)
 }
 
 let rexBin = process.env.REX_BIN ?? ""
@@ -840,6 +1217,19 @@ const selected = () => { const all = rows(); return all[cursor(all)] }
 const scrollTo = (n: number) => { if (state.doc && !state.doc.say) Object.assign(state.doc, { offset: clamp(n, 0, maxTop()), mark: -1 }) }
 const scrollBy = (n: number) => scrollTo(Math.min(state.doc?.offset ?? 0, maxTop()) + n)
 
+/** The reader's keys: scrolling. */
+function scrollKey(key: Key, ch: string): boolean {
+  const is = (k: string) => matchesShortcut(key, k), page = Math.max(1, state.body.rows - 2)
+  if (is("up") || ch === "k") scrollBy(-1)
+  else if (is("down") || ch === "j") scrollBy(1)
+  else if (is("pageup") || ch === "u") scrollBy(-page)
+  else if (is("pagedown") || ch === " " || ch === "d") scrollBy(page)
+  else if (ch === "g" || is("home")) scrollTo(0)
+  else if (ch === "G" || is("end")) scrollTo(maxTop())
+  else return false
+  return true
+}
+
 /** ⏎, → or a click on a row: read or fold a folder, open a file. */
 function activate(r: Row | undefined, how: "enter" | "right" | "click") {
   if (!r) return
@@ -934,6 +1324,10 @@ const app = runApp({
       return true
     }
     if (state.list) return listKey(state.list, key, ch)
+    if (state.select) { // no other key: a c meant for the terminal would replace what was just selected and copied
+      if (ch === "s" || ch === "q" || is("escape")) { selectMode(false); return true }
+      return scrollKey(key, ch)
+    }
     if (key.mouse) return mouse(key.mouse)
     if (state.typing) {
       if (is("escape")) clearFilter()
@@ -967,6 +1361,9 @@ const app = runApp({
       if (state.doc) { copyText(state.doc.path, frame); flash("path copied") } else flash("no file is open")
       return true
     }
+    if (ch === "s") { selectMode(true); return true }
+    if (ch === "c") { copyFile(frame); return true }
+    if (ch === "C") { listCode(frame); return true }
     if (ch === "l") { listLinks(); return true }
     if (ch === "h") { listHeadings(); return true }
     if (ch === "]" || ch === "n") { stepHeading(1); return true }
@@ -989,20 +1386,12 @@ const app = runApp({
       else return false
       return true
     }
-    const page = Math.max(1, state.body.rows - 2)
-    if (is("up") || ch === "k") scrollBy(-1)
-    else if (is("down") || ch === "j") scrollBy(1)
-    else if (is("pageup") || ch === "u") scrollBy(-page)
-    else if (is("pagedown") || ch === " " || ch === "d") scrollBy(page)
-    else if (ch === "g" || is("home")) scrollTo(0)
-    else if (ch === "G" || is("end")) scrollTo(maxTop())
-    else return false
-    return true
+    return scrollKey(key, ch)
   },
 })
 
-
 setInterval(() => {
+  if (state.select) return // anything drawn now would undo the selection in the terminal
   if (state.doc) load(state.doc)
   if (state.recent && state.tree.rows && Date.now() - newest.at >= RECENT_EVERY) readNewest()
   for (const dir of listings.keys()) {

@@ -108,7 +108,7 @@ cat > "$OUT/keys.json" <<END
 { "files": { "commands": {
   "m": { "label": "stamp", "run": "echo {file} >> '$OUT/stamp.log'" },
   "f": { "label": "broken", "run": "echo first >&2; echo second >&2; exit 3" },
-  "s": { "label": "hand over", "send": "Read {file} and " },
+  "a": { "label": "hand over", "send": "Read {file} and " },
   "q": { "label": "never", "run": "echo q >> '$OUT/stamp.log'" }
 } } }
 END
@@ -118,7 +118,7 @@ mkdir -p "$OUT/my docs/notes"
 cp test/fixtures/docs/plan.md test/fixtures/docs/sample.ts "$OUT/my docs/"; cp test/fixtures/docs/notes/second.md "$OUT/my docs/notes/"
 { printf '# More\n\n[code](sample.ts:5) [lost](lost.md) [again](#part-1)\n\n## Part\n\n'; yes '- filler' | head -n 90; printf '\n## Part\n\nThe second part.\n\n'; yes '- filler' | head -n 90; } > "$OUT/my docs/more.md"
 
-steps keys-plan "$OUT/my docs/plan.md" h '\033' l '\r' '\177' m j f s 'j\r'
+steps keys-plan "$OUT/my docs/plan.md" h '\033' l '\r' '\177' m j f a 'j\r'
 has files-headings keys-plan.1 "HEADINGS · 3" "Quarterly plan" "  Goals" "  Budget"
 has files-links keys-plan.3 "LINKS · 1" "the goals page"
 has files-link-opens keys-plan.4 "Second note"
@@ -141,6 +141,161 @@ if [ "$colours" -ge 3 ]; then echo "ok    files-code-colours ($colours)"; else e
 doctor() { REXDECK_CONFIG=$1 node src/cli.ts doctor 2>&1; }
 if doctor "$OUT/keys.json" | grep -q 'already uses the key "q"'; then echo "ok    doctor-taken-key"; else echo "FAIL  doctor-taken-key"; fail=1; fi
 if doctor examples/config.json | grep -q 'config schema: no problems' && ! doctor examples/config.json | grep -q 'files.commands'; then echo "ok    doctor-example"; else echo "FAIL  doctor-example"; fail=1; fi
+# The page at a phone's width, select mode and copying. A redraw only sends the cells that changed, so these checks
+# replay a capture into a grid first: page.mjs has that, and the checks. It prints what is wrong, or nothing.
+cat > "$OUT/page.mjs" <<'END'
+import { readFileSync } from "node:fs"
+const [check, ...args] = process.argv.slice(2)
+const wide = (c) => c.codePointAt(0) > 0x1f000 && /\p{Extended_Pictographic}/u.test(c)
+/** The screen after everything in a capture: rows of cells, each a character and the style codes it was sent with. */
+function replay(file) {
+  const grid = [], put = (y, x, cell) => { const row = (grid[y] ??= []); while (row.length < x) row.push({ c: " ", s: "" }); row[x] = cell }
+  let x = 0, y = 0, s = ""
+  for (const [t, p, f, c] of readFileSync(file, "utf8").matchAll(/\x1b\[([0-9;?<>=]*)([a-zA-Z@`])|\x1b[\]P_][\s\S]*?(?:\x07|\x1b\\)|\x1b[()#][0-9A-Z]|\x1b[=>78cM]|\r|\n|([\s\S])/gu)) {
+    const n = (p ?? "").split(";").map(Number)
+    if (f === "H") { y = (n[0] || 1) - 1; x = (n[1] || 1) - 1 }
+    else if (f === "C") x += n[0] || 1
+    else if (f === "G") x = (n[0] || 1) - 1
+    else if (f === "m") s = p
+    else if (f === "J" || (f === "h" && p === "?1049")) grid.length = 0
+    else if (f === "K") grid[y]?.splice(x)
+    else if (t === "\r") x = 0
+    else if (t === "\n") y++
+    else if (c >= " ") { put(y, x, { c, s }); if (wide(c)) put(y, x + 1, { c: "", s }); x += wide(c) ? 2 : 1 }
+  }
+  return Array.from(grid, (r) => r ?? [])
+}
+const lines = (file) => replay(file).map((r) => r.map((x) => x.c).join("").trimEnd())
+/** The column of the line between the tree and the page; -1 when only one of them shows. */
+const divider = (all) => Array.from({ length: 60 }, (_, x) => x).findIndex((x) => all.every((l) => l[x] === "│"))
+/** The page's rows without the header, the footer, the tree and the margin; `from` is a text on its first one. */
+const body = (file, from) => { const rows = lines(file).slice(2, -1), all = rows.map((l) => l.slice(divider(rows) + 3)); return all.slice(all.findIndex((l) => l.includes(from))) }
+const bad = []
+const need = (ok, why) => { if (!ok) bad.push(why) }
+const checks = {
+  screen: (file) => console.log(lines(file).join("\n").trimEnd()),
+  /** No comment, and nothing past the edge. */
+  clean(file, columns) {
+    const all = lines(file)
+    need(all.length > 10, "nothing on the screen")
+    for (const l of all) { need(!/<!--|-->/.test(l), `a comment: ${l}`); need([...l].length <= columns, `${[...l].length} columns: ${l}`) }
+  },
+  /** No line under 30 characters when the next one starts with something that would have fitted on it: a word, or the
+   *  first part of a path. Not looked at: a line that starts an item, table rows, and the code between its first and last line. */
+  filled(file, columns, from, code1, code2) {
+    const all = body(file, from), a = all.findIndex((l) => l.includes(code1)), b = all.findIndex((l) => l.includes(code2))
+    let seen = 0
+    all.forEach((l, i) => {
+      const next = (all[i + 1] ?? "").replace(/^│ /, ""), line = l.replace(/^│ /, "")
+      if (!line.trim() || !next.trim() || (i >= a && i <= b) || /│|─┼─/.test(line + next) || /^\s*(?:[•◦▪☐☑]|\d+\.)\s/.test(next)) return
+      seen++
+      const word = next.trim().match(/^[^\s/_.-]*[/_.-]+|^\S+/)[0]
+      need(line.length >= 30 || line.length + 1 + word.length > columns - 4, `short: "${line}" then "${next.trim()}"`)
+    })
+    need(seen > 5, "no wrapped lines to look at")
+  },
+  /** Every cell of the source's first table is on the page, put back together from the rows its column wrapped over. */
+  cells(file, source, how) {
+    const rows = readFileSync(source, "utf8").split("\n").filter((l) => l.startsWith("|") && !l.startsWith("|---")).map((l) => l.split("|").slice(1, -1).map((c) => c.trim().replace(/`/g, "")))
+    const all = body(file, how === "list" ? rows[1][0].split(" ")[0] : rows[0][0]), squash = (t) => t.replace(/\s/g, "")
+    const table = all.filter((l) => l.split("│").length === rows[0].length), whole = squash(all.join(""))
+    need(how === "list" ? !table.length : table.length >= rows.length, `not drawn as a ${how}`)
+    if (how === "table") need(all.some((l) => /^─+┼─+┼/.test(l)), "no line under the table's header")
+    for (const row of rows) row.forEach((cell, i) => {
+      const column = how === "list" ? whole : squash(table.map((l) => l.split("│")[i]).join(""))
+      need(column.includes(squash(cell)), `no cell "${cell}"`)
+      if (how === "list" && row !== rows[0]) need(whole.includes(squash(rows[0][i] + ":" + cell)), `no "${rows[0][i]}: ${cell}"`)
+    })
+  },
+  /** Headings without colour: bold, an empty line above, a heavy rule under level 1, a light one under 2, none under 3. */
+  headings(file, one, two, three) {
+    const grid = replay(file), all = lines(file)
+    for (const [t, rule] of [[one, "━"], [two, "─"], [three, ""]]) {
+      const y = all.findIndex((l) => l.trim() === t || l.split("│ ").pop().trim() === t)
+      need(y > 0, `no "${t}"`)
+      if (y < 0) continue
+      const x = grid[y].findIndex((_, i) => grid[y].slice(i, i + 3).map((c) => c.c).join("") === t.slice(0, 3)), at = (dy) => (all[y + dy] ?? "").slice(x).trim()
+      need(/(^|;)1(;|$)/.test(grid[y][x].s), `"${t}" isn't bold`)
+      need(!at(-1), `no empty line above "${t}"`)
+      need(rule ? at(1).startsWith(rule.repeat(5)) : !/^[━─]/.test(at(1)), `the line under "${t}": ${at(1)}`)
+    }
+  },
+  /** How texts look: each must differ from the first. Prints the style codes. */
+  styles(file, ...texts) {
+    const grid = replay(file), look = (t) => { for (const r of grid) { const i = r.map((c) => c.c || "\0").join("").indexOf(t); if (i >= 0) return r[i].s } return undefined }
+    const [plain, ...rest] = texts.map(look)
+    texts.forEach((t, i) => console.error(`      ${JSON.stringify(t)}: ${[plain, ...rest][i]}`))
+    need(plain !== undefined, `no "${texts[0]}"`)
+    rest.forEach((s, i) => need(s !== undefined && s !== plain, `"${texts[i + 1]}" looks like body text (${s})`))
+    need(new Set(rest).size === rest.length, "two of them look the same")
+  },
+  /** Select mode: before it the tree and the divider are there; in it neither, and the page isn't drawn again. */
+  select(before, during, sent, ...tree) {
+    const split = (f) => divider(lines(f).slice(2, -1)) >= 0
+    need(split(before) && tree.every((t) => lines(before).some((l) => l.includes(t))), "no tree to hide")
+    need(!split(during), "the divider is still there")
+    for (const t of tree) need(!lines(during).slice(2).some((l) => l.includes(t)), `the tree's "${t}" is still there`)
+    const frames = readFileSync(sent, "utf8").split("\x1b[?2026h").length - 1
+    need(frames === 1, `drawn ${frames} times`)
+  },
+}
+checks[check](...args)
+if (bad.length) console.log(bad.slice(0, 12).join("; "))
+END
+# A clipboard that keeps what it gets in files: the first copy in clip.1, the next in clip.2.
+mkdir -p "$OUT/bin" "$OUT/page"
+cat > "$OUT/bin/pbcopy" <<END
+#!/bin/sh
+n=1; while [ -e "$OUT/clip.\$n" ]; do n=\$((n + 1)); done; cat > "$OUT/clip.\$n"; echo "\$LC_ALL" > "$OUT/clip.locale"
+END
+chmod +x "$OUT/bin/pbcopy"
+page() { # name, columns, rows, path, keys of step 1… After step N: what was sent in it is <name>.N.raw, all of it so far <name>.N.all
+  name=$1 cols=$2 lines=$3 path=$4; shift 4; : > "$OUT/$name.at"
+  { sleep 4; for k in "$@" q; do wc -c < "$OUT/$name.raw" >> "$OUT/$name.at"; printf "$k"; sleep 2; done; } |
+    PATH="$OUT/bin:$PATH" HOME="$D/home" REXDECK_CONFIG="$D/config.json" COLORTERM=truecolor script -q -t 0 "$OUT/$name.raw" sh -c "stty cols $cols rows $lines; exec node src/cli.ts files '$path' --smoke-$$" >/dev/null 2>&1 &
+  pid=$!; sleep $(($# * 2 + 7)); pkill -f -- "--smoke-$$" 2>/dev/null; kill $pid 2>/dev/null; wait $pid 2>/dev/null
+  from=0 n=0
+  for to in $(cat "$OUT/$name.at"); do
+    head -c "$to" "$OUT/$name.raw" > "$OUT/$name.$n.all"; tail -c +$((from + 1)) "$OUT/$name.$n.all" > "$OUT/$name.$n.raw"
+    from=$to n=$((n + 1))
+  done
+}
+looks() { # name, a check of page.mjs, its arguments
+  name=$1; shift
+  why=$(node "$OUT/page.mjs" "$@" 2>"$OUT/looks.err") || why="$why $(tail -n 3 "$OUT/looks.err")"
+  if [ -z "$why" ]; then echo "ok    $name"; else echo "FAIL  $name ($why)"; fail=1; fi
+}
+same() { if cmp -s "$2" "$3"; then echo "ok    $1"; else echo "FAIL  $1"; fail=1; fi; } # name, two files
+# A fresh copy: its age in the header changes every second, so a view that redraws shows it.
+cp test/fixtures/docs/*.* "$OUT/page/"; B="$OUT/page/brief.md"
+page brief54 54 130 "$B"
+looks files-page-54 clean "$OUT/brief54.0.all" 54
+looks files-page-filled filled "$OUT/brief54.0.all" 54 "Morning brief" "# One line" "export const"
+looks files-table-54 cells "$OUT/brief54.0.all" "$B" table
+looks files-page-headings headings "$OUT/brief54.0.all" "Morning brief for the search team" "What needs you" "Where the numbers come from"
+looks files-page-styles styles "$OUT/brief54.0.all" "The index was" "two things" "Thursday" "npm run status"
+page brief36 36 200 "$B"
+looks files-page-36 clean "$OUT/brief36.0.all" 36
+looks files-table-list cells "$OUT/brief36.0.all" "$B" list
+# A heading inside a list item is where h goes: its row has the mark in the margin.
+page heading 54 20 "$B" h 'jj\r'
+if node "$OUT/page.mjs" screen "$OUT/heading.2.all" | grep -q '^▸ .*A heading inside the second item'; then echo "ok    files-heading-in-item"; else echo "FAIL  files-heading-in-item"; fail=1; fi
+# select mode, twice, then the whole file and its first code block to the clipboard.
+page brief120 120 110 "$B" s s c C '\r'
+looks files-table-120 cells "$OUT/brief120.0.all" "$B" table
+if node "$OUT/page.mjs" screen "$OUT/brief120.0.all" | grep -q 'Search index rebuild │ Priya │ finished │ 2026-03-04 │ merge after review'; then echo "ok    files-table-120-row"; else echo "FAIL  files-table-120-row"; fail=1; fi
+looks files-select select "$OUT/brief120.0.all" "$OUT/brief120.1.all" "$OUT/brief120.1.raw" "● brief.md" "plan.md" "sample.ts"
+has files-select-mouse-off brief120.1.raw "[?1000l" "[?1006l" "select mode · s or esc to leave"
+has files-select-mouse-on brief120.2.raw "[?1000h" "[?1006h" "plan.md"
+has files-copy-says brief120.3.raw "copied $(wc -l < "$B" | tr -d ' ') lines"
+same files-copy "$OUT/clip.1" "$B"
+has files-copy-locale clip.locale "UTF-8"
+has files-copy-code-list brief120.4.raw "CODE BLOCKS · 2" "# One line that is longer than any phone" "export const limits"
+awk '/^```/ { n++; next } n == 1' "$B" | { IFS= read -r l; printf '%s' "$l"; while IFS= read -r l; do printf '\n%s' "$l"; done; } > "$OUT/block.want"
+same files-copy-code "$OUT/clip.2" "$OUT/block.want"
+# A page that is mostly layout says so on top; a report doesn't.
+files files-layout test/fixtures/html/layout.html "+this page is mostly layout · o opens it in the browser" "+01 How it works" "+0–4s · TRUST Palm resting"
+files files-not-layout test/fixtures/html/report.html "+Checkout latency: week 32" "-mostly layout"
 if command -v rex >/dev/null 2>&1; then view agents "agents" agents; else echo "skip  agents (rex not installed)"; fi
 sh examples/demo.sh --stop >/dev/null
 rm -rf "$OUT"

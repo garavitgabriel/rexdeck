@@ -27,7 +27,7 @@
     ],
     "editor": "nvim {file}",
     "commands": {
-      "s": {
+      "a": {
         "label": "to a session",
         "send": "Read {file} and "
       },
