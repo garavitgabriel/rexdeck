@@ -4,6 +4,9 @@ import { extname, join, resolve } from "node:path"
 
 export type RecentFile = { path: string; mtimeMs: number; size: number }
 
+/** The files that are pictures, by their extension. */
+export const IMAGES = [".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".avif", ".heic", ".tif", ".tiff", ".ico"]
+
 /** Directory entries read in one call, over all roots, so a huge folder can't hang the view. */
 const MAX_ENTRIES = 20_000
 
@@ -12,7 +15,7 @@ const MAX_ENTRIES = 20_000
  *  files). Folders are read level by level, so when the entry limit is reached it is the deepest that are left out.
  *  A root or folder that can't be read is skipped. */
 export function recentFiles(roots: string[], opts: { limit?: number; extensions?: string[]; ignore?: string[]; maxDepth?: number } = {}): RecentFile[] {
-  const { limit = 50, extensions = [".md", ".markdown", ".html"], ignore = [], maxDepth = 6 } = opts
+  const { limit = 50, extensions = [".md", ".markdown", ".html", ...IMAGES], ignore = [], maxDepth = 6 } = opts
   const wanted = new Set(extensions.map((e) => (e.startsWith(".") ? e : "." + e).toLowerCase()))
   const skipped = new Set(["node_modules", ...ignore]) // .git is a dot folder
   // `real` tells one folder reached from two roots (one inside the other, or a link) apart from two folders.

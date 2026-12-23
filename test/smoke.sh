@@ -584,6 +584,53 @@ shows files-hidden-folder-stays tree hidden60.6.all <<'END'
 END
 echo "▾ .claude" | shows files-hidden-folder-cursor cursor hidden60.6.all
 grep -q '^200 .*/a.md$' "$OUT/hidden60.status"; is files-hidden-folder-served $? "$(cat "$OUT/hidden60.status")"
+# Pictures. Under script no terminal answers the question about graphics, so they are drawn in half blocks.
+node test/image.ts || fail=1 # what a file is, how large it is drawn and its pixels: a line of its own for each case
+mkdir -p "$OUT/pics" "$OUT/few"; rm -f "$OUT"/clip.*; P=$(cd "$OUT/pics" && pwd -P); cp test/fixtures/images/* "$P/"; NODE=$(command -v node)
+printf '# Gallery\n\n![A chart](chart.png) and [the logo](logo.svg)\n\n[![Spinning](spin.gif "round")](https://example.com/)\n\n![Lost](lost.png)\n\n```\n![not one](x.png)\n```\n' > "$P/gallery.md"
+shot() { # name, columns, file, keys of step 1… As page(), with the stand-in rex only $only on the view's PATH when that is set, and $during beside it. The step "curl" asks for the address opened last: its status and type go to <name>.type, what came to <name>.got
+  name=$1 cols=$2 file=$3; shift 3; : > "$OUT/$name.at"; : > "$OUT/rex.log"
+  { sleep 4; for k in "$@" q; do wc -c < "$OUT/$name.raw" >> "$OUT/$name.at"
+      if [ "$k" = curl ]; then curl -s -m 5 -o "$OUT/$name.got" -w '%{http_code} %{content_type}' "$(grep -o 'http://[^|]*' "$OUT/rex.log" | tail -n 1)" > "$OUT/$name.type"; else printf "$k"; fi; sleep 2; done; } |
+    PATH="$OUT/bin:$PATH" HOME="$D/home" REXDECK_CONFIG="$D/config.json" REX_BIN="$OUT/rex" TERM=xterm-256color COLORTERM=truecolor script -q -t 0 "$OUT/$name.raw" sh -c "stty cols $cols rows 30; ${during:-:} & ${only:+PATH='$only'} exec '$NODE' src/cli.ts files '$P/$file' --smoke-$$" >/dev/null 2>&1 &
+  pid=$!; sleep $(($# * 2 + 7)); pkill -f -- "--smoke-$$" 2>/dev/null; kill $pid 2>/dev/null; wait $pid 2>/dev/null
+  n=0; for to in $(cat "$OUT/$name.at"); do head -c "$to" "$OUT/$name.raw" > "$OUT/$name.$n.all"; n=$((n + 1)); done
+}
+blocks() { node "$OUT/page.mjs" screen "$OUT/$1" | grep -cE '▀|▄|█'; } # how many rows of the screen have half blocks (tui draws two of one colour as █)
+frame() { node "$OUT/page.mjs" screen "$OUT/$1" | grep -o 'frame [0-9]*/8'; } # which one the caption says
+shot png 120 chart.png o curl c e + 0 r 'rJ'
+onscreen "$OUT/png.0.all" "chart.png · PNG · 32×20 · 1 KB" && [ "$(blocks png.0.all)" -ge 5 ]; is image-png $? "$(blocks png.0.all) rows of half blocks"
+grep -qaF "a=q" "$OUT/png.0.all"; is image-asks-terminal $?
+! grep -qaF "a=t" "$OUT/png.raw" && ! node "$OUT/page.mjs" screen "$OUT/png.0.all" | grep -qE 'AAAA|Gi=|a=q|\[[0-9;]+m'; is image-no-garbage $? "$(node "$OUT/page.mjs" screen "$OUT/png.0.all")"
+grep -Eqx "open\|http://127\.0\.0\.1:[0-9]+/[A-Za-z0-9_-]{22}/.*/pics/chart\.png\|" "$OUT/rex.log" && [ "$(cat "$OUT/png.type")" = "200 image/png" ]; is image-o-preview $? "$(cat "$OUT/rex.log" "$OUT/png.type")"
+same image-o-bytes "$OUT/png.got" test/fixtures/images/chart.png
+printf '%s' "$P/chart.png" | cmp -s - "$OUT/clip.1"; is image-copies-path $? "$(cat "$OUT/clip.1")"
+onscreen "$OUT/png.4.all" "images aren't edited here"; is image-not-edited $?
+onscreen "$OUT/png.5.all" "1 KB · 150%" && ! onscreen "$OUT/png.6.all" "%"; is image-zoom $?
+onscreen "$OUT/png.7.all" "pixels     32 × 20" && [ "$(blocks png.7.all)" = 0 ]; is image-details $?
+onscreen "$OUT/png.8.all" "Gallery" && onscreen "$OUT/png.8.all" "[image: A chart]" && [ "$(blocks png.8.all)" = 0 ]; is image-leaves-nothing $? "$(blocks png.8.all) rows of half blocks"
+# It plays, stops with Space, and goes a frame on and back.
+shot gif 120 spin.gif '' ' ' '' . , ' '
+a=$(frame gif.0.all) b=$(frame gif.1.all) c=$(frame gif.2.all) d=$(frame gif.3.all) e=$(frame gif.4.all) f=$(frame gif.5.all) g=$(frame gif.6.all)
+[ -n "$a" ] && [ "$a" != "$b" ] && onscreen "$OUT/gif.0.all" "spin.gif · GIF · 32×20 · 1 KB · frame "; is image-gif-plays $? "$a, $b"
+onscreen "$OUT/gif.2.all" "· paused" && [ "$c" = "$d" ] && ! onscreen "$OUT/gif.6.all" "· paused"; is image-gif-pauses $? "$c, $d"
+[ "$d" != "$e" ] && [ "$c" = "$f" ] && [ -n "$g" ]; is image-gif-steps $? "$d, $e, $f"
+# A JPEG is read by a converter; where the PATH has none, the caption is all there is.
+only="$OUT/few"; shot bare 100 photo.jpg; only=""
+onscreen "$OUT/bare.0.all" "photo.jpg · JPEG · 40×24 · 1 KB · o opens it" && onscreen "$OUT/bare.0.all" "showing it here takes sips, magick or" && [ "$(blocks bare.0.all)" = 0 ]; is image-no-converter $? "$(node "$OUT/page.mjs" screen "$OUT/bare.0.all")"
+if command -v sips >/dev/null || command -v magick >/dev/null || command -v ffmpeg >/dev/null; then
+  shot jpg 100 photo.jpg; onscreen "$OUT/jpg.0.all" "photo.jpg · JPEG · 40×24 · 1 KB" && [ "$(blocks jpg.0.all)" -ge 5 ]; is image-converter $? "$(blocks jpg.0.all) rows of half blocks"
+else echo "skip  image-converter (no sips, magick or ffmpeg)"; fi
+shot svg 100 logo.svg r; onscreen "$OUT/svg.0.all" "logo.svg · SVG · 48×32 · 1 KB · o opens it" && onscreen "$OUT/svg.0.all" '<circle cx="12"' && onscreen "$OUT/svg.1.all" "pixels     48 × 32"; is image-svg $?
+# i on a page: its images, also one inside a link, but no link and no code; then the picture, and b back to the page.
+shot list 120 gallery.md i '\r' b
+onscreen "$OUT/list.1.all" "IMAGES · 3" && onscreen "$OUT/list.1.all" "Spinning" && onscreen "$OUT/list.1.all" "lost.png · not there" && ! onscreen "$OUT/list.1.all" "the logo"; is image-list $? "$(node "$OUT/page.mjs" screen "$OUT/list.1.all")"
+onscreen "$OUT/list.2.all" "chart.png · PNG" && [ "$(blocks list.2.all)" -ge 5 ] && onscreen "$OUT/list.3.all" "Gallery" && [ "$(blocks list.3.all)" = 0 ]; is image-list-opens $?
+node "$OUT/page.mjs" tree "$OUT/list.0.all" | grep -q '▦ chart.png' && ! node "$OUT/page.mjs" tree "$OUT/list.0.all" | grep -q '▦ gallery'; is image-tree-mark $? "$(node "$OUT/page.mjs" tree "$OUT/list.0.all")"
+# In a pane that gets smaller it is drawn again, to fit: nine rows are left between the header and the footer, seven of them for it.
+during="(sleep 5; stty cols 100 rows 12 </dev/tty)"; shot small 120 chart.png ''; during=""
+[ "$(blocks small.0.all)" = 10 ] && [ "$(blocks small.1.all)" = 7 ] && onscreen "$OUT/small.1.all" "chart.png · PNG · 32×20"; is image-resize $? "$(blocks small.0.all) rows, then $(blocks small.1.all)"
+files image-recent "--recent test/fixtures/images" "+chart.png" "+spin.gif" "+logo.svg" "+photo.jpg"
 if command -v rex >/dev/null 2>&1; then view agents "agents" agents; else echo "skip  agents (rex not installed)"; fi
 sh examples/demo.sh --stop >/dev/null
 rm -rf "$OUT"

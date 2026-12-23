@@ -44,7 +44,7 @@ export type HubConfig = {
 export type FileCommand = { label: string; run?: string; send?: string }
 
 /** The one-character keys the files view uses itself, so `files.commands` can't have them. */
-export const FILES_KEYS = [..."bcdeghjklnopqrstuvwxyzCEGJKOZ[]/?-~. "]
+export const FILES_KEYS = [..."bcdeghijklnopqrstuvwxyzCEGJKOZ01[]/?+-~,. "]
 
 /** Regex strings (case-insensitive) that pick a builder return's "## " sections by meaning. */
 export type ReturnHeadings = { questions: string; decisions: string; deviations: string; shipped: string }

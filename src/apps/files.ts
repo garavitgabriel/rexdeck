@@ -10,12 +10,13 @@
 // Left: the tree. A folder is read when it is expanded, and again when its contents change. The file the cursor rests on
 // shows on the right; J and K go to the next and previous one from there. - starts the tree a folder higher, . at the
 // folder under the cursor, ~ at home; z closes every folder and Z opens the way to the open file. t (or --recent)
-// shows the newest markdown and HTML files under the same folders instead, read again every 10 seconds.
+// shows the newest markdown, HTML and image files under the same folders instead, read again every 10 seconds.
 // Right: the open file. Markdown is rendered; HTML is shown as text; code gets colours and line numbers; other
-// text is shown as it is. o opens a markdown or HTML file as a page in the browser (src/preview.ts serves it, from the
+// text is shown as it is. A picture is drawn in the pane (src/image.ts reads it), a GIF plays, and an SVG shows its source.
+// o opens a markdown, HTML or image file in the browser (src/preview.ts serves it, from the
 // first o or O until this view closes) and any other file in its own app; O copies the page's address. e edits
 // the file here, in the reader's place (src/editor.ts), or in a new pane in the editor files.editor names; E always here.
-// l and h list a page's links and headings; Backspace goes back to the file before. A drag over the page selects text and
+// l, h and i list a page's links, headings and images; Backspace goes back to the file before. A drag over the page selects text and
 // copies it when you let go (src/selection.ts has what is copied), a does both to the whole page; c copies the file, C one
 // of the page's code blocks. s lets go of the mouse and hides the tree, so the terminal's own selection works. Your own
 // keys come from config.json → files.commands: a shell command on the open file, or text for a Claude session you pick.
@@ -23,19 +24,22 @@
 // is seen too. `--open FILE` is what v passes to the copy it starts, so the same file is open there.
 
 import { execFile, execFileSync, spawn } from "node:child_process"
-import { readFileSync, readdirSync, statSync } from "node:fs"
+import { readFileSync, readdirSync, rmSync, statSync } from "node:fs"
+import { tmpdir } from "node:os"
 import { basename, dirname, extname, join, relative, sep } from "node:path"
 import { stripVTControlCharacters } from "node:util"
-import { clusterAt, clusterEnd, clusterWidth, createMarkdown, defaultTheme, drawLines, matchesShortcut, paint, runApp, scrollIntoView, split, text, truncate, widthOf, wrap, type Frame, type Key, type Line, type Rect, type StyleInput, type Theme } from "tui"
+import { Worker } from "node:worker_threads"
+import { clusterAt, clusterEnd, clusterWidth, colorDepthOf, createImage, createMarkdown, defaultTheme, drawImage, drawLines, freeImage, matchesShortcut, paint, runApp, scrollIntoView, split, text, truncate, widthOf, wrap, type Frame, type Image, type Key, type Line, type Rect, type StyleInput, type Theme } from "tui"
 import { FILES_KEYS, HOME, argv, expand, loadConfig, opt, type FileCommand } from "../config.ts"
 import { createEditor, type Editor } from "../editor.ts"
 import { highlight, langOf, type Kind } from "../highlight.ts"
 import { htmlToMarkdown } from "../html-md.ts"
+import { fit, imageInfo, partOf, pixelsFor, plays, type FromWorker, type ImageInfo, type Size, type ToWorker } from "../image.ts"
 import { FRONTMATTER, LONG, blocksOf, pageLines, type Block } from "../md-html.ts"
 import { anchorOf, headings, links, type Heading, type Link } from "../md-outline.ts"
 import { moveSelf, paneCwd } from "../place.ts"
 import { startPreview, type Preview } from "../preview.ts"
-import { recentFiles, type RecentFile } from "../recent.ts"
+import { IMAGES, recentFiles, type RecentFile } from "../recent.ts"
 import { amount, goesOn, kept, lineAt, same, shown, startOf, textOf, union, wordAt, type Pos, type Range, type Span } from "../selection.ts"
 
 // tui reads a plain number as a 256-palette index; truecolor must be "#rrggbb".
@@ -49,6 +53,7 @@ const OWN = new Map(Object.entries(CFG.commands ?? {}).filter(([k, c]) => [...k]
 const labelOf = (k: string, c: FileCommand) => String(c.label ?? k)
 const CFG_EDITOR = String(CFG.editor ?? "").trim()
 const MAX = 2 * 1024 * 1024
+const MAX_IMAGE = 64 * 1024 * 1024
 const NARROW = Number(CFG.narrow) // columns under which one pane shows at a time
 const REST = 120 // ms the cursor rests on a file before it is shown, so holding ↓ doesn't read every file on the way
 const FRONT = 6 // frontmatter lines shown above a page
@@ -56,6 +61,8 @@ const RECENT_EVERY = 10_000
 const HIDE = new Set(["node_modules", ".git", ...CFG.ignore])
 const MARKDOWN = new Set([".md", ".markdown"])
 const HTML = new Set([".html", ".htm"])
+const IMAGE = new Set(IMAGES)
+const isImage = (path: string) => IMAGE.has(extname(path).toLowerCase())
 const CODE = new Set((".ts .tsx .mts .cts .js .jsx .mjs .cjs .json .jsonc .jsonl .py .sh .bash .zsh .fish .lua .yml .yaml .toml .css .scss .less .sql .go .rs "
   + ".rb .java .kt .swift .c .h .cc .cpp .hpp .cs .php .pl .r .ex .exs .vue .svelte .graphql .proto .tf .ini").split(" "))
 const CODE_NAMES = new Set(["Dockerfile", "Makefile", "Justfile", "Gemfile", "Rakefile"])
@@ -148,7 +155,7 @@ function rows(): Row[] {
 // ── newest files ─────────────────────────────────────────────────────────────────────────
 let newest = { at: 0, files: [] as RecentFile[] }
 function readNewest() {
-  const files = recentFiles(ROOTS, { ignore: CFG.ignore, extensions: [...MARKDOWN, ...HTML] })
+  const files = recentFiles(ROOTS, { ignore: CFG.ignore, extensions: [...MARKDOWN, ...HTML, ...IMAGES] })
   newest = { at: Date.now(), files }
 }
 
@@ -227,15 +234,16 @@ function treeKey(ch: string) {
 
 // ── the open file ────────────────────────────────────────────────────────────────────────
 type Doc = {
-  path: string; kind: "markdown" | "html" | "code" | "text"; raw: boolean; offset: number
+  /** An SVG is a picture that is shown as its source: nothing here can draw it. */
+  path: string; kind: "markdown" | "html" | "code" | "text" | "image" | "svg"; raw: boolean; offset: number
   /** What the file looked like at the last read; "" before the first one. */
-  sig: string; version: number; at: number; seen: boolean
+  sig: string; version: number; at: number; size: number; seen: boolean
   source: string; front: string[]
   /** The markdown to render: the source without its frontmatter, or an HTML page as markdown. */
   body: string; count: number
   /** Lines of the source before the body. A "line" below is a source line, or in an HTML page a line of its body. */
   skip: number
-  page?: Page; outline?: { heads: Heading[]; links: Link[] }
+  page?: Page; outline?: { heads: Heading[]; links: Link[]; images: Link[] }
   /** Asked for since the last frame: the line to go to (-1: none), and how many headings on (+) or back (-). */
   jump: number; step: number
   /** The line last jumped to, marked in the margin until you scroll; -1 for none. */
@@ -252,8 +260,8 @@ function openFile(path: string, remember = true): Doc {
   if (was?.path === path) return was
   if (was && remember && !was.passed) state.back = [...state.back.slice(-99), { path: was.path, raw: was.raw, offset: was.offset }]
   const ext = extname(path).toLowerCase()
-  const kind = MARKDOWN.has(ext) ? "markdown" : HTML.has(ext) ? "html" : CODE.has(ext) || CODE_NAMES.has(basename(path)) ? "code" : "text"
-  const d: Doc = { path, kind, raw: false, offset: 0, sig: "", version: 0, at: 0, seen: false, source: "", front: [], body: "", count: 0, skip: 0, jump: -1, step: 0, mark: -1, say: "" }
+  const kind = MARKDOWN.has(ext) ? "markdown" : HTML.has(ext) ? "html" : ext === ".svg" ? "svg" : IMAGE.has(ext) ? "image" : CODE.has(ext) || CODE_NAMES.has(basename(path)) ? "code" : "text"
+  const d: Doc = { path, kind, raw: false, offset: 0, sig: "", version: 0, at: 0, size: 0, seen: false, source: "", front: [], body: "", count: 0, skip: 0, jump: -1, step: 0, mark: -1, say: "" }
   load(d)
   return state.doc = d
 }
@@ -323,7 +331,19 @@ function outline(d: Doc) {
   // The empty line on top keeps a page that opens with a --- rule from being read as frontmatter.
   const text = "\n" + pageOf(d).clean
   const at = <T extends { line: number }>(all: T[]) => all.map((x) => ({ ...x, line: x.line - 1 + d.skip }))
-  return d.outline = { heads: page ? at(headings(text)) : [], links: page ? at(links(text, d.path)) : [] }
+  return d.outline = { heads: page ? at(headings(text)) : [], links: page ? at(links(text, d.path)) : [], images: d.kind === "markdown" ? at(imagesIn(text, d.path)) : [] }
+}
+
+/** A markdown page's images, as links to them. links() leaves images out: written as links, they are what it finds more
+ *  of. An image inside a link stands for itself here. */
+function imagesIn(text: string, file: string): Link[] {
+  const alone = text.replace(/\[(!\[[^[\]]*\]\([^()\s]*(?:\s+"[^"\n]*")?\))\]\([^()\s]*\)/g, "$1"), rest = links(alone, file)
+  return links(alone.replaceAll("![", "["), file).filter((l) => {
+    if (rest[0] && rest[0].line === l.line && rest[0].target === l.target && rest[0].text === l.text) { rest.shift(); return false }
+    // ![[shot.png]]: links() takes the name for a page's.
+    if (l.path && isImage(l.path.replace(/\.md$/, ""))) l.path = l.path.replace(/\.md$/, "")
+    return l.kind === "url" || (!!l.path && isImage(l.path))
+  })
 }
 
 /** The line an anchor stands for; -1 when the file has no such place. */
@@ -365,10 +385,15 @@ function load(d: Doc) {
   const sig = st ? `${st.mtimeMs}:${st.size}:${st.ino}` : "gone"
   if (sig === d.sig) return
   const name = basename(d.path)
-  Object.assign(d, { sig, version: d.version + 1, at: st?.mtimeMs ?? 0, source: "", front: [], body: "", count: 0, skip: 0, page: undefined, outline: undefined, mark: -1, say: "" })
+  Object.assign(d, { sig, version: d.version + 1, at: st?.mtimeMs ?? 0, size: st?.size ?? 0, source: "", front: [], body: "", count: 0, skip: 0, page: undefined, outline: undefined, mark: -1, say: "" })
   if (!st) { d.say = d.seen ? `${name} was deleted. It shows here again if it comes back.` : `There is no ${name} here yet. It shows when it appears.`; return }
   d.seen = true
   if (!st.isFile()) { d.say = `${name} isn't a regular file, so it isn't shown.`; return }
+  if (d.kind === "image") { // read in a thread of its own, when it is drawn
+    if (st.size > MAX_IMAGE) d.say = `${name} is ${size(st.size)}. Pictures over 64 MB aren't shown here: o opens it.`
+    else describe(d)
+    return
+  }
   if (st.size > MAX) { d.say = `${name} is ${size(st.size)}. Files over 2 MB aren't shown.`; return }
   let bytes: Buffer
   try { bytes = readFileSync(d.path) } catch (e) {
@@ -608,6 +633,12 @@ function lay(frame: Frame, d: Doc, w: number, at: number[]): Line[] {
   if (d.say) return wrap(d.say, w).map((t) => [{ text: t, style: s(C.sub) }])
   if (!d.source.trim()) return [note("(empty file)")]
   const plain = (source: string, at?: number[]): Line[] => plainRows(source, w, s(C.text), at)
+  if (d.kind === "svg") {
+    const info = imageInfo(Buffer.from(d.source)), rows: number[] = [], page = plain(d.source, rows)
+    const front = [...(d.raw ? detailsOf(d, info).split("\n") : [captionOf(d, info, ["o opens it"], w)]).map(note), []]
+    rows.forEach((row, line) => { at[line] = front.length + row })
+    return front.concat(page)
+  }
   if (d.raw || d.kind === "text") return plain(d.source, at)
   if (d.kind === "code") return codeRows(d, w, s, at)
   if (!d.body.trim()) return [note(d.kind === "html" ? "This page has no text of its own: o opens it, r shows its source." : "(only frontmatter: r shows it)")]
@@ -705,6 +736,221 @@ const state = {
   tree: NONE, body: NONE, total: 0,
 }
 
+// ── pictures ─────────────────────────────────────────────────────────────────────────────
+// src/image.ts reads, decodes and scales a picture in a worker thread; tui draws the pixels that come back. A terminal that
+// says it has the kitty graphics protocol gets the picture itself, any other one half blocks. Each frame of a GIF is a
+// picture of its own there, sent once: from the second round on, a frame costs no more than the cells it is in.
+type Shown = { index: number; delay: number; bytes: number; sent: boolean; image: Image }
+type Box = { columns: number; rows: number }
+const pic = {
+  /** The file it is of, and the version of it that was read. */
+  doc: undefined as Doc | undefined, version: 0,
+  worker: undefined as Worker | undefined, busy: false, info: undefined as ImageInfo | undefined, ready: false, why: "",
+  /** What is on the screen, whether all its frames are there, the box it was made for, and the room that box was in. */
+  frames: [] as Shown[], whole: false, box: { columns: 0, rows: 0 }, room: "",
+  /** What the worker is drawing or drew last, for which box and room, and its frames so far. */
+  asked: "", next: { box: { columns: 0, rows: 0 }, room: "" }, coming: [] as Shown[],
+  /** Pixels on the screen for one of the picture's, 0 to fit it in, and the point of it (0 to 1) in the middle. */
+  scale: 0, x: 0.5, y: 0.5,
+  /** The frame that shows, since when, and what shows the next one. */
+  at: 0, since: 0, paused: false, timer: undefined as NodeJS.Timeout | undefined,
+  /** Where it was drawn last, for the keys. */
+  area: { columns: 1, rows: 1 }, cell: { width: 1, height: 2 },
+}
+/** Pictures the terminal may still hold, to be freed with the next frame. */
+const gone: Image[] = []
+/** Where a converter writes, while it does. Made when it is first needed, and gone with this process. */
+const CONVERTED = join(tmpdir(), `rexdeck-image-${process.pid}-${Date.now().toString(36)}`)
+/** A picture is what the reader shows of this file: not its details, and not why it can't. */
+const isPicture = (d: Doc | undefined) => d?.kind === "image" && !d.raw && !d.say
+const animated = () => pic.frames.length > 1
+
+function stopWorker() {
+  void pic.worker?.terminate()
+  Object.assign(pic, { worker: undefined, busy: false, ready: false, asked: "" })
+}
+/** Another file shows: nothing of the picture stays, here or in the terminal. */
+function dropPicture() {
+  clearTimeout(pic.timer)
+  gone.push(...[...pic.frames, ...pic.coming].map((f) => f.image))
+  if (pic.busy) stopWorker() // what it is at work on is no use any more
+  Object.assign(pic, { doc: undefined, info: undefined, ready: false, why: "", asked: "", frames: [], coming: [], whole: false, scale: 0, x: 0.5, y: 0.5, at: 0, paused: false, timer: undefined })
+}
+
+/** Have the worker read a file. Read again after a change, the old picture stays until the new one is there. */
+function readPicture(d: Doc) {
+  if (pic.doc !== d) dropPicture()
+  else if (pic.busy) stopWorker()
+  Object.assign(pic, { doc: d, version: d.version, busy: true, ready: false, why: "", asked: "" })
+  tell({ open: d.path, dir: CONVERTED })
+}
+function tell(m: ToWorker) {
+  if (!pic.worker) {
+    // What it might print would land on the screen.
+    const w = pic.worker = new Worker(new URL("../image.ts", import.meta.url), { workerData: "rexdeck image", stdout: true, stderr: true })
+    w.unref()
+    w.on("message", (m: FromWorker) => { if (pic.worker === w) fromWorker(m) })
+    w.on("error", (e) => { if (pic.worker === w) { stopWorker(); pic.why = `it can't be shown here (${(e as Error).message})`; app.redraw() } })
+  }
+  pic.worker.postMessage(m)
+}
+function fromWorker(m: FromWorker) {
+  if ("key" in m) {
+    pic.coming.push({ index: m.index, delay: m.delay, bytes: m.pixels.data.length, sent: false, image: createImage(m.pixels.data, m.pixels.width, m.pixels.height) })
+    // A file's first picture shows at once; the same one in another size when all its frames are there.
+    if (pic.frames !== pic.coming && (m.last || !pic.frames.length)) {
+      const was = pic.frames[pic.at]?.index ?? 0
+      gone.push(...pic.frames.map((f) => f.image))
+      Object.assign(pic, pic.next, { frames: pic.coming, at: Math.max(0, pic.coming.findLastIndex((f) => f.index <= was)) })
+    }
+    if (m.last) Object.assign(pic, { busy: false, coming: [], since: pic.whole ? pic.since : Date.now(), whole: true })
+  } else if ("info" in m) pic.info = m.info
+  else {
+    Object.assign(pic, { busy: false, ready: !m.why, why: m.why })
+    if (m.ready.width) pic.info = m.ready
+    if (m.why) { gone.push(...pic.frames.map((f) => f.image)); Object.assign(pic, { frames: [], whole: false }) }
+  }
+  if (pic.doc && "ready" in m) describe(pic.doc)
+  if (!state.select) app.redraw()
+}
+
+let asked = false
+/** Ask the terminal whether it has the kitty graphics protocol, once, when the first picture shows. tui goes by TERM, which
+ *  isn't enough: Rex has it under a TERM that doesn't say so. No answer, as from most terminals, means half blocks. */
+function askForGraphics(frame: Frame) {
+  if (asked || frame.graphics) return
+  asked = true
+  // A picture's number travels in a cell's colour, so it takes true colour. tmux and screen don't pass pictures on.
+  if (!process.stdout.isTTY || colorDepthOf(process.env) !== "truecolor" || process.env.TMUX || /^(?:screen|tmux|dumb)/.test(process.env.TERM ?? "")) return
+  process.stdout.write("\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\")
+}
+
+const kindOf = (d: Doc, i?: ImageInfo) => (i && i.kind !== "unknown" ? i.kind : extname(d.path).slice(1)).toUpperCase()
+/** A picture's facts on one line. Where they don't fit, the name gets shorter, then what is on disk and the kind go. */
+function captionOf(d: Doc, i: ImageInfo | undefined, more: string[], w: number): string {
+  const facts = [kindOf(d, i), i?.width ? `${i.width}×${i.height}` : "", size(d.size), ...more].filter(Boolean), name = basename(d.path), least = Math.min(widthOf(name), 10)
+  for (const extra of [size(d.size), kindOf(d, i)]) if (widthOf(facts.join(" · ")) + least + 3 > w) facts.splice(facts.indexOf(extra), 1)
+  const rest = ` · ${facts.join(" · ")}`
+  return truncate(truncate(name, Math.max(least, w - widthOf(rest))) + rest, w)
+}
+/** All there is to say about a picture, for r. */
+function detailsOf(d: Doc, i: ImageInfo | undefined): string {
+  const rows: [string, string][] = [
+    ["name", basename(d.path)], ["folder", tilde(dirname(d.path))], ["kind", kindOf(d, i)],
+    ["pixels", i?.width ? `${i.width} × ${i.height}` : pic.doc === d && pic.busy ? "loading…" : "not known"],
+    ["frames", i && i.frames > 1 ? `${i.frames}, ${(i.loop / 1000).toFixed(1)} s a round` : ""],
+    ["on disk", `${size(d.size)} (${d.size.toLocaleString("en-US")} bytes)`], ["changed", new Date(d.at).toLocaleString("sv-SE")],
+    ["not shown", pic.doc === d ? pic.why : ""],
+  ]
+  return rows.filter(([, what]) => what).map(([k, what]) => k.padEnd(11) + what).join("\n")
+}
+/** Keep a picture's details as its text, which is what r shows, a selects and a drag copies. */
+function describe(d: Doc) {
+  d.source = detailsOf(d, pic.doc === d ? pic.info : undefined)
+  d.count = d.source.split("\n").length
+  if (laid.path === d.path) laid.key = ""
+}
+
+/** The open picture, in the middle of the reader, over a line that says what it is. */
+function drawPicture(frame: Frame, d: Doc, s: Style) {
+  const area = pageArea(), room = { ...area, rows: Math.max(1, area.rows - 2) }, roomKey = `${room.columns}x${room.rows}`
+  Object.assign(d, { jump: -1, step: 0, mark: -1 })
+  state.total = 0
+  if (closing) return
+  if (pic.doc !== d || pic.version !== d.version) readPicture(d)
+  askForGraphics(frame)
+  // A half block is a pixel: two in a cell, one over the other.
+  const cell: Size = pic.cell = frame.graphics ? frame.cellSize ?? { width: 8, height: 16 } : { width: 1, height: 2 }, i = pic.info
+  pic.area = room
+  if (pic.ready && i) {
+    const box = fit(i.width, i.height, room.columns, room.rows, cell, pic.scale || undefined), part = partOf(i.width, i.height, box, cell, pic.x, pic.y)
+    const out = pixelsFor(part, box, cell)
+    const key = [d.version, roomKey, ...Object.values(box), ...Object.values(part), ...Object.values(out)].join()
+    if (!pic.busy && pic.asked !== key) {
+      Object.assign(pic, { busy: true, asked: key, next: { box, room: roomKey }, coming: [] })
+      tell({ draw: key, part, out })
+    }
+  }
+  const f = pic.frames[pic.at]
+  let sent = 0
+  if (f) {
+    // In a pane of another size, until the picture for that comes, the one that is there in a box that fits.
+    const box: Box = pic.room === roomKey || !i ? pic.box : fit(i.width, i.height, room.columns, room.rows, cell, pic.scale || undefined)
+    const columns = Math.min(box.columns, room.columns), rows = Math.min(box.rows, room.rows)
+    if (frame.graphics && !f.sent) { f.sent = true; sent = f.bytes }
+    drawImage(frame, { x: room.x + ((room.columns - columns) >> 1), y: room.y + ((room.rows - rows) >> 1), columns, rows }, f.image)
+  } else if (pic.why) wrap(`This picture isn't shown: ${pic.why}.`, room.columns).slice(0, room.rows).forEach((l, n) => text(frame, room.x, room.y + n, l, s(C.sub)))
+  const still = i && i.frames > 1 && !plays(i)
+  const more = [
+    i && plays(i) && f ? `frame ${f.index + 1}/${i.frames}` : still ? `${i.frames} frames` : "", animated() && pic.paused ? "paused" : "",
+    pic.scale ? `${Math.round(pic.scale * 100)}%` : "", pic.why ? "o opens it" : still ? "o opens it to play" : !pic.whole ? "loading…" : "",
+  ]
+  text(frame, area.x, area.y + area.rows - 1, captionOf(d, i, more, area.columns), s(C.sub))
+  play(frame, sent)
+}
+
+/** The bytes a GIF may send to the terminal in a ms. */
+const SENDS = 6_000
+/** Show the next frame when it is time. `sent` is what this one cost: after a large one the next waits, and the frames
+ *  whose time went by meanwhile are left out, so a GIF that is too much for the terminal has fewer frames, not a slower pace. At most 20 a second, 10 in half blocks. */
+function play(frame: Frame, sent: number) {
+  if (pic.timer || !pic.whole || !animated() || pic.paused || state.help || state.list) return
+  const left = pic.frames[pic.at]!.delay - (Date.now() - pic.since)
+  pic.timer = setTimeout(() => {
+    pic.timer = undefined
+    if (!animated() || pic.paused || !isPicture(state.doc) || !state.body.rows) return
+    const all = pic.frames, time = Date.now(), round = all.reduce((n, f) => n + f.delay, 0)
+    let late = time - pic.since
+    if (late > round) late = all[pic.at]!.delay // it was out of sight for a while
+    for (; late + 5 >= all[pic.at]!.delay; pic.at = (pic.at + 1) % all.length) late -= all[pic.at]!.delay
+    pic.since = time - Math.max(0, late)
+    app.redraw()
+  }, Math.max(frame.graphics ? 50 : 100, left, sent / SENDS))
+}
+/** Space: stop a GIF where it is, or let it go on. */
+function pause(): boolean {
+  if (!isPicture(state.doc) || !animated()) return false
+  pic.paused = !pic.paused
+  pic.since = Date.now()
+  return true
+}
+
+/** Move the part of a picture that shows, by cells. */
+function pan(columns: number, rows: number) {
+  const i = pic.info
+  if (!i) return
+  const box = fit(i.width, i.height, pic.area.columns, pic.area.rows, pic.cell, pic.scale || undefined), part = partOf(i.width, i.height, box, pic.cell, pic.x, pic.y)
+  const to = (from: number, seen: number, all: number, by: number) => clamp((from + seen / 2 + by / box.scale) / all, seen / 2 / all, 1 - seen / 2 / all)
+  pic.x = to(part.x, part.width, i.width, columns * pic.cell.width)
+  pic.y = to(part.y, part.height, i.height, rows * pic.cell.height)
+}
+const larger = () => { const i = pic.info; return !!pic.scale && !!i && (i.width * pic.scale > pic.area.columns * pic.cell.width || i.height * pic.scale > pic.area.rows * pic.cell.height) }
+
+/** The reader's keys while it shows a picture: its size, the part of it that shows, and a GIF's frames. */
+function pictureKey(key: Key, ch: string): boolean {
+  const is = (k: string) => matchesShortcut(key, k), i = pic.info, page = Math.max(1, pic.area.rows - 2)
+  if (ch === "0") pic.scale = 0
+  else if (ch === "1") pic.scale = 1
+  else if (ch === "+" || ch === "-") {
+    if (!i) return true
+    const least = fit(i.width, i.height, pic.area.columns, pic.area.rows, pic.cell).scale, to = (pic.scale || least) * (ch === "+" ? 1.5 : 1 / 1.5)
+    pic.scale = to <= least * 1.01 ? 0 : Math.min(to, 32)
+  } else if (ch === "," || (ch === "." && animated())) {
+    if (!animated()) { flash(i && i.frames > 1 ? "it isn't played here: o opens it" : "only a GIF has frames to step through"); return true }
+    const n = pic.frames.length
+    Object.assign(pic, { paused: true, at: (pic.at + (ch === "," ? n - 1 : 1)) % n })
+  } else if (is("left")) pan(-4, 0)
+  else if (is("right")) pan(4, 0)
+  else if (is("up") || ch === "k") pan(0, -2)
+  else if (is("down") || ch === "j") pan(0, 2)
+  else if (is("pageup") || ch === "u") pan(0, -page)
+  else if (is("pagedown") || ch === "d" || ch === " ") pan(0, page)
+  else if (ch === "g" || is("home")) pan(0, -1e6)
+  else if (ch === "G" || is("end")) pan(0, 1e6)
+  else return false
+  return true
+}
+
 function age(ms: number) {
   const s = Math.max(0, Math.round((Date.now() - ms) / 1000))
   return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m` : s < 86400 ? `${Math.floor(s / 3600)}h` : `${Math.floor(s / 86400)}d`
@@ -716,6 +962,21 @@ function pathTail(p: string, w: number) {
   while (parts.length > 1 && widthOf("…/" + parts.join(sep)) > w) parts.shift()
   return truncate("…/" + parts.join(sep), w)
 }
+
+let screen: Frame | undefined
+/** Have the terminal forget its pictures. They are kept with the screen they were drawn on, so this comes before tui leaves it. */
+function forgetPictures() {
+  if (!screen) return
+  for (const { image } of [...pic.frames, ...pic.coming]) freeImage(screen, image)
+  for (const bytes of screen.graphicsOut.splice(0)) process.stdout.write(bytes)
+}
+/** The view is closing: tui draws once more on the way out, which would send the picture again. */
+let closing = false
+function quit(code: number) { closing = true; forgetPictures(); app.exit(code) }
+process.on("exit", () => {
+  forgetPictures() // the ways out that don't come by quit(): a signal, ctrl+c
+  try { rmSync(CONVERTED, { recursive: true, force: true }) } catch {}
+})
 
 function view(frame: Frame) {
   const W = frame.rect.columns
@@ -730,7 +991,7 @@ function view(frame: Frame) {
   // Header.
   let x = text(frame, 1, head.y, " FILES ", s(C.bg, C.badge, { bold: true })) + 1
   if (state.narrow) x = text(frame, x, head.y, state.focus === "tree" ? "1/2" : "2/2", s(C.faint)) + 1
-  const facts = d && !d.say ? `${d.raw && d.kind !== "text" && !state.edit ? "raw · " : ""}${d.count} line${d.count === 1 ? "" : "s"} · changed ${age(d.at)} ago` : ""
+  const facts = d && !d.say ? d.kind === "image" ? `${d.raw ? "details" : "picture"} · changed ${age(d.at)} ago` : `${d.raw && d.kind !== "text" && !state.edit ? "raw · " : ""}${d.count} line${d.count === 1 ? "" : "s"} · changed ${age(d.at)} ago` : ""
   // That a page is shown as text matters more than the facts: without room for both, it stays.
   const asText = d?.kind === "html" && !d.raw && !d.say && !state.edit
   const served = state.preview ? `preview on :${state.preview.port}` : ""
@@ -761,10 +1022,14 @@ function view(frame: Frame) {
   // holds page text only.
   if (state.select) { state.tree = NONE; state.body = { ...state.body, x: main.x } }
   if (state.tree.rows) drawTree(frame, s)
+  if (pic.doc && (pic.doc !== d || d.say)) { dropPicture(); if (d?.kind !== "image") stopWorker() }
   if (state.body.rows) {
     if (state.edit) state.edit.ed.draw(frame, pageArea())
+    else if (d && isPicture(d)) drawPicture(frame, d, s)
     else drawReader(frame, s)
   }
+  for (const image of gone.splice(0)) freeImage(frame, image)
+  screen = frame
   if (!typesHere() || state.help || state.list) frame.cursor = null
   if (state.help) return drawHelp(frame, main, foot.y, s)
   if (state.list) return drawList(frame, main, foot.y, s)
@@ -773,7 +1038,7 @@ function view(frame: Frame) {
   const other = state.recent ? "t tree" : "t newest"
   const page = d && !d.say ? outline(d) : undefined
   const mine = [
-    ...(page?.links.length ? ["l links"] : []), ...(page?.heads.length ? ["h headings"] : []),
+    ...(page?.links.length ? ["l links"] : []), ...(page?.heads.length ? ["h headings"] : []), ...(page?.images.length ? ["i images"] : []),
     ...(d ? [...OWN].map(([k, c]) => `${k} ${truncate(labelOf(k, c), 20)}`) : []), ...(state.back.length ? ["⌫ back"] : []),
   ]
   const editor = typesHere() ? state.edit!.ed : undefined, where = editor?.status() ?? ""
@@ -784,9 +1049,11 @@ function view(frame: Frame) {
     : state.select ? ["select mode · s or esc to leave", "↑↓ scroll"]
     : state.typing ? [state.recent ? "file name, in this list" : "file name, in the folders opened so far", "↑↓ move", "⏎ open", "esc clears"]
     : state.focus === "tree" ? [...first, "↑↓ move", "⏎ open", ...(state.recent ? [] : ["← collapse"]), "/ filter", ...(state.filter ? ["x clears it"] : []), ...later, ...(state.recent ? [] : ["- folder above"]), other, ...mine, "v move", "q close", "? keys"]
+    : d && isPicture(d) ? [...first, ...(animated() ? [`space ${pic.paused ? "play" : "pause"}`, ", . frame"] : []), "+ - zoom", ...(pic.scale ? ["0 fit"] : []), ...(pic.scale === 1 ? [] : ["1 real size"]), ...(larger() ? ["←↑↓→ move it"] : []),
+      "J K next file", ...mine, "r details", "o browser", "c copy path", ...later, other, "v move", "q close", "? keys"]
     : state.sel && state.body.rows ? [...first, ...(OWN.has("a") ? [] : ["a whole page"]), "c copy the file", "↑↓ scroll", ...later, "? keys", "esc deselects"]
-    : [...first, "↑↓ scroll", ...(d ? ["J K next file"] : []), ...mine, ...(d && d.kind !== "text" ? [`r ${d.raw ? "rendered" : "raw"}`] : []),
-      ...(d ? [`o ${isPage(d) ? "browser" : "its app"}`, "e edit", "s select", "c copy", ...(page && codeBlocks(d).length ? ["C copy code"] : []), "y copy path"] : []), ...later, other, "g G ends", "v move", "q close", "? keys"]
+    : [...first, "↑↓ scroll", ...(d ? ["J K next file"] : []), ...mine, ...(d && d.kind !== "text" ? [`r ${d.kind === "image" ? "picture" : d.kind === "svg" ? (d.raw ? "source" : "details") : d.raw ? "rendered" : "raw"}`] : []),
+      ...(d ? [`o ${isPage(d) ? "browser" : "its app"}`, ...(d.kind === "image" ? [] : ["e edit"]), "s select", "c copy", ...(page && codeBlocks(d).length ? ["C copy code"] : []), "y copy path"] : []), ...later, other, "g G ends", "v move", "q close", "? keys"]
   const top = Math.min(d?.offset ?? 0, maxTop())
   const place = editor ? [state.flash || busy(), W < 70 ? where.replace(/line (\d+), column /, "$1:") : where].filter(Boolean).join(" · ") : state.flash || busy() || (d && !state.edit && !d.say && state.body.rows && state.total > state.body.rows ? `${top + 1}–${Math.min(state.total, top + state.body.rows)} of ${state.total}` : "")
   // What doesn't fit goes, the last key (? lists them all) staying; while editing, the first.
@@ -813,14 +1080,14 @@ function drawTree(frame: Frame, s: Style) {
   if (state.follow) state.treeTop = scrollIntoView(state.treeTop, state.idx, t.rows, all.length)
   state.follow = false
   state.treeTop = clamp(state.treeTop, 0, Math.max(0, all.length - t.rows))
-  if (state.recent && !newest.files.length) wrap("No markdown or HTML files in these folders yet.", t.columns - 2).forEach((l, i) => text(frame, t.x + 1, t.y + i, l, s(C.faint), t))
+  if (state.recent && !newest.files.length) wrap("No markdown, HTML or image files in these folders yet.", t.columns - 2).forEach((l, i) => text(frame, t.x + 1, t.y + i, l, s(C.faint), t))
   all.slice(state.treeTop, state.treeTop + t.rows).forEach((r, i) => {
     const y = t.y + i
     const on = state.treeTop + i === state.idx
     const bg = on ? (state.focus === "tree" ? C.sel : C.card) : C.bg
     if (on) paint(frame, { x: t.x, y, columns: t.columns, rows: 1 }, s(C.text, bg))
     const isOpen = !r.dir && r.path === state.doc?.path
-    const x = text(frame, t.x + 1 + r.depth * 2, y, r.dir ? (r.open ? "▾ " : "▸ ") : isOpen ? "● " : "  ", s(isOpen ? C.badge : C.faint, bg), t)
+    const x = text(frame, t.x + 1 + r.depth * 2, y, r.dir ? (r.open ? "▾ " : "▸ ") : isOpen ? "● " : isImage(r.path) ? "▦ " : "  ", s(isOpen ? C.badge : C.faint, bg), t)
     if (state.recent) { // name, folder, age at the right edge; where there is room, a long name leaves some for the folder
       const end = t.x + t.columns - 1 - r.note.length, room = end - x - 1, dir = tilde(dirname(r.path))
       const nx = text(frame, x, y, truncate(r.name, Math.max(1, room > 30 ? room - 11 : room)), s(isOpen ? C.badge : on ? C.text : C.sub, bg, { bold: isOpen || (on && state.focus === "tree") }), t)
@@ -920,20 +1187,23 @@ const KEYS: [string, string][] = [
   ["g G", "start and end of the file"],
   ["l", "the page's links: ⏎ opens a file here (at its heading or line), a web address in the browser"],
   ["h", "the page's headings: ⏎ goes to one"],
+  ["i", "the images in a markdown page: ⏎ opens one"],
   ["] [ / n p", "next and previous heading"],
   ["⌫ / b", "back to the file that was open before, where you left it"],
-  ["r", "rendered or raw (a web page: its text or its source)"],
-  ["o", "open a markdown or HTML file as a page in the browser, which follows its changes while this view is open; any other file in its own app"],
+  ["+ - 0 1", "on a picture, in the reader: larger, smaller, all of it, its real size; the arrows move one that is larger than the pane"],
+  ["space , .", "on a GIF, in the reader: pause or play; a frame back or on"],
+  ["r", "rendered or raw (a web page: its text or its source; a picture: its details)"],
+  ["o", "open a markdown, HTML or image file in the browser, where a page follows its changes while this view is open; any other file in its own app"],
   ["O", "copy the address of that page (of any file in these folders)"],
   ["e", CFG_EDITOR ? `edit the file in a new pane with ${CFG_EDITOR} (files.editor)` : "edit the file here, in the reader's place (set files.editor to use another editor; $VISUAL and $EDITOR aren't used)"],
   ["E", "edit the file here, also when files.editor is set"],
   ["editing", "ctrl+s saves, esc closes and asks first when something isn't saved; ctrl+z and ctrl+y undo and redo, shift or the mouse selects, ctrl+c and ctrl+x copy and cut; shift+tab or a click goes to the tree, w back"],
-  ["t", "the tree, or the newest markdown and HTML files in its folders"],
+  ["t", "the tree, or the newest markdown, HTML and image files in its folders"],
   ["drag", "in the reader: select text, copied when you let go; past the edge it scrolls. A double click takes the word, a triple click the line"],
   ...(OWN.has("a") ? [] : [["a", "select the whole page and copy it as it is shown"] as [string, string]]),
   ["esc", "clear the selection (without one: back to the tree)"],
   ["s", "select mode: only the page shows and the terminal has the mouse, so its own selection works (a long press on a phone); s or esc leaves"],
-  ["c", "copy the whole file, as it is on disk"],
+  ["c", "copy the whole file, as it is on disk (of a picture: its path)"],
   ["C", "copy one of the page's code blocks: ⏎ copies the one you choose"],
   ["y", "copy the open file's path"],
   ["click / wheel", "select and open; scroll the pane under the pointer"],
@@ -997,6 +1267,7 @@ const linesOf = (t: string) => { const n = t ? t.replace(/\n$/, "").split("\n").
 function copyFile(frame: Frame) {
   const d = state.doc
   if (!d) return flash("no file is open")
+  if (d.kind === "image") { copyText(d.path, frame); return flash("path copied") }
   if (d.say) return flash("nothing copied: this file isn't shown")
   try {
     const bytes = readFileSync(d.path)
@@ -1033,6 +1304,7 @@ function selectAll(frame: Frame) {
   const d = state.doc
   if (!d) return flash("no file is open")
   if (d.say) return flash("nothing copied: this file isn't shown")
+  if (isPicture(d)) return flash("a picture has no text: c copies its path, r shows its details")
   if (!d.source.trim()) return flash("nothing copied: this file is empty")
   state.focus = "reader"
   const lines = layout(frame, d, Math.max(1, (state.narrow ? MAIN : state.body).columns - 4))
@@ -1049,7 +1321,7 @@ function cellAt(x: number, y: number): Pos {
 /** A press on the page: a new selection starts here. The second one on the same cell takes the word, the third the line. */
 function pressPage(x: number, y: number) {
   state.sel = state.drag = undefined
-  if (!state.doc || state.doc.say) return
+  if (!state.doc || state.doc.say || isPicture(state.doc)) return
   const at = cellAt(x, y), last = state.press, time = Date.now()
   const count = same(at, last.at) && time - last.time < 500 ? last.count % 3 + 1 : 1
   state.press = { at, time, count }
@@ -1098,6 +1370,7 @@ const askForClicks = () => { if (process.stdout.isTTY && process.env.TERM?.toLow
 /** s: hand the mouse to the terminal and show the page alone, or take it back. */
 function selectMode(on: boolean) {
   if (on && !state.doc) return flash("no file is open")
+  if (on && isPicture(state.doc)) return flash("a picture has no text to select: r shows its details")
   state.select = on
   state.sel = state.drag = undefined
   if (!on) askForClicks()
@@ -1112,7 +1385,8 @@ function rex(args: string[], done: (err: string, out: string) => void) {
   execFile(rexBin ||= "rex", args, { maxBuffer: 8 << 20 }, (e, out, err) => done(e ? (err.trim() || e.message).split("\n")[0]! : "", out))
 }
 
-const isPage = (d: Doc) => d.kind === "markdown" || d.kind === "html"
+/** What o opens in the browser: pages and pictures. */
+const isPage = (d: Doc) => d.kind !== "code" && d.kind !== "text"
 let server: undefined | { folders: string; up: Promise<Preview> }
 /** The server of the pages in the folders the tree shows. It gets a copy of them: when the tree starts somewhere else, it
  *  is closed and another one started, so an address handed out before never opens more than it did then. */
@@ -1141,7 +1415,7 @@ async function pageUrl(file: string): Promise<string | undefined> {
   }
 }
 
-/** o: a page in the browser; any other file in its own app, on the computer the Rex app runs on. */
+/** o: a page or a picture in the browser; any other file in its own app, on the computer the Rex app runs on. */
 async function openOutside() {
   const d = state.doc
   if (!d) return flash("no file is open")
@@ -1184,9 +1458,11 @@ function programPath(name: string): string {
 }
 
 // ── editing ──────────────────────────────────────────────────────────────────────────────
+const NOT_EDITED = "images aren't edited here: o opens it"
 /** e with files.editor set: the open file in that editor, in a pane under this one that closes with it. */
 function editOutside() {
   if (!state.doc) return flash("no file is open")
+  if (state.doc.kind === "image") return flash(NOT_EDITED)
   const words = commandWords(CFG_EDITOR, "{file}", state.doc.path), pane = process.env.REX_BLOCK
   if (!pane) return flash("not running inside Rex: E edits it here")
   rex(["split", "-b", pane, "--split=below", "--ratio", "60", "--", ...words], (err) => { if (err) flash(`couldn't open the editor: ${err}`) })
@@ -1200,6 +1476,7 @@ function editHere(frame: Frame) {
   const d = state.doc
   if (!d) return flash("no file is open")
   if (state.edit) { state.focus = "reader"; return }
+  if (d.kind === "image") return flash(NOT_EDITED)
   try {
     // From disk, before its text: the reader's copy has other line ends, and none of what it doesn't show. A change
     // between the two is then found when saving.
@@ -1288,6 +1565,19 @@ function listLinks() {
     return { text, note, act: () => (st.isDirectory() ? openFolder(file) : leave(() => followFile(file, line, l.anchor))) }
   }))
 }
+/** i: the page's images. */
+function listImages() {
+  const d = state.doc
+  if (!d) return flash("no file is open")
+  const all = outline(d).images
+  if (!all.length) return flash(d.kind === "markdown" ? "no images in this page" : "images are listed in markdown pages only")
+  openList(`IMAGES · ${all.length}`, "", "open", all.map((l): Choice => {
+    const text = l.text || basename(l.path ?? l.target), note = l.target === text ? "" : l.target
+    if (l.kind === "url") return { text, note, act: () => openUrl(l.target) }
+    if (!stat(l.path!)) return { text, note: `${l.target} · not there`, off: `${l.target} isn't there`, act() {} }
+    return { text, note, act: () => leave(() => followFile(l.path!, -1)) }
+  }))
+}
 function followFile(file: string, line: number, anchor?: string) {
   if (state.doc) state.doc.passed = false // a page a link was followed from is one to come back to
   const d = openFile(file)
@@ -1326,6 +1616,7 @@ function listHeadings() {
 function stepHeading(n: number) {
   const d = state.doc
   if (!d) return flash("no file is open")
+  if (d.kind === "image") return flash("a picture has no headings")
   if (d.kind === "html") d.raw = false
   if (state.narrow) state.focus = "reader"
   d.step += n
@@ -1441,7 +1732,7 @@ function moveTo(i: number, all: Row[]) {
 const step = (n: number) => { const all = rows(); moveTo(cursor(all) + n, all); rest() }
 const selected = () => { const all = rows(); return all[cursor(all)] }
 const scrollTo = (n: number) => { if (state.doc && !state.doc.say) Object.assign(state.doc, { offset: clamp(n, 0, maxTop()), mark: -1 }) }
-const scrollBy = (n: number) => scrollTo(Math.min(state.doc?.offset ?? 0, maxTop()) + n)
+const scrollBy = (n: number) => isPicture(state.doc) ? pan(0, n) : scrollTo(Math.min(state.doc?.offset ?? 0, maxTop()) + n)
 
 /** The reader's keys: scrolling. */
 function scrollKey(key: Key, ch: string): boolean {
@@ -1555,6 +1846,10 @@ const app = runApp({
   view,
   mouse: { motion: true },
   keys: (key, frame) => {
+    if (key.name === "reply") { // the terminal's answer to askForGraphics()
+      if (key.text !== "Gi=31;OK") return false
+      return frame.graphics = true
+    }
     const is = (k: string) => matchesShortcut(key, k)
     const ch = key.name === "char" && !key.ctrl && !key.alt ? key.text : ""
     // Any key but the ones that move on is about the file the cursor is on, also when that one isn't shown yet.
@@ -1563,7 +1858,7 @@ const app = runApp({
     // Ctrl+C ends the view wherever it is pressed; in the editor it is the editor's.
     if (is("ctrl+c") && state.edit?.ed.dirty && (state.help || state.list || !typesHere())) {
       state.help = false; state.list = undefined
-      leave(() => app.exit(130))
+      leave(() => quit(130))
       return true
     }
     if (state.help) {
@@ -1594,16 +1889,17 @@ const app = runApp({
     }
     if (is("tab") || is("shift+tab") || ch === "w") { state.focus = state.focus === "tree" ? "reader" : "tree"; return true }
     if (ch === "?") { state.help = true; return true }
-    if (ch === "q") { leave(() => app.exit(0)); return true }
+    if (ch === "q") { leave(() => quit(0)); return true }
     if (ch === "v") {
       // The new copy starts in another folder: name the root and the open file in full.
       const asConfig = FROM_CONFIG && (ROOTS.length > 1 || ROOTS[0] === CFG.roots[0])
       const args = [...(asConfig ? [] : [ROOTS[0]!]), ...(state.recent ? ["--recent"] : []), ...(state.doc ? ["--open", state.doc.path] : [])]
-      leave(() => flash(moveSelf("files", args, () => app.exit(0))))
+      leave(() => flash(moveSelf("files", args, () => quit(0))))
       return true
     }
     if (ch === "/") { state.focus = "tree"; state.typing = true; state.follow = true; return true }
     if (ch === "x") { if (state.filter) clearFilter(); else flash("no filter to clear"); return true }
+    if (state.doc && isPicture(state.doc) && ((ch === " " && pause()) || (state.focus === "reader" && pictureKey(key, ch)))) return true
     if (is("escape")) {
       if (state.sel && state.body.rows) state.sel = state.drag = undefined
       else if (state.filter) clearFilter()
@@ -1620,6 +1916,7 @@ const app = runApp({
     if (ch === "C") { listCode(frame); return true }
     if (ch === "l") { listLinks(); return true }
     if (ch === "h") { listHeadings(); return true }
+    if (ch === "i") { listImages(); return true }
     if (ch === "]" || ch === "n") { leave(() => stepHeading(1)); return true }
     if (ch === "[" || ch === "p") { leave(() => stepHeading(-1)); return true }
     if (is("backspace") || ch === "b") { goBack(); return true }
