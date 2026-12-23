@@ -777,6 +777,40 @@ onscreen "$OUT/again120.1.all" "The first text." && onscreen "$OUT/again120.2.al
 onscreen "$OUT/again120.4.all" "[image: Not here yet] (not there)" && onscreen "$OUT/again120.5.all" "Three" && [ "$(blocks again120.5.all)" = 10 ] && ! onscreen "$OUT/again120.5.all" "late.png · PNG"; is follow-picture-in-page $? "$(node "$OUT/page.mjs" screen "$OUT/again120.5.all")"
 files image-recent "--recent test/fixtures/images" "+chart.png" "+spin.gif" "+logo.svg" "+photo.jpg"
 if command -v rex >/dev/null 2>&1; then view agents "agents" agents; else echo "skip  agents (rex not installed)"; fi
+# The shop project of the demo world, for pictures of the files view: one file changed, new, deleted and renamed each, two
+# pictures, nothing with your home folder in it, and a way back to that after --play.
+G="$D/home/code/shop"; work() { GIT_CONFIG_GLOBAL=/dev/null git -C "$G" status --short; }
+four=" D docs/old-checkout.md
+ M src/pricing.ts
+R  src/signup_report.py -> src/weekly_signups.py
+?? src/coupons.ts"
+[ "$(work)" = "$four" ] && ! grep -rqF --exclude-dir=.git -- "$HOME" "$G"; is demo-shop $? "$(work)"
+drawn=$(node -e 'import("./src/image.ts").then(({ imageInfo }) => { for (const f of process.argv.slice(1)) { const i = imageInfo(require("node:fs").readFileSync(f)); console.log(i.kind, i.width, i.height, i.frames) } })' "$G/reports/signups-by-channel.png" "$G/reports/onboarding.gif" 2>&1 | tr '\n' ' ')
+[ "$drawn" = "png 900 500 1 gif 480 270 24 " ]; is demo-pictures $? "$drawn"
+echo more >> "$G/reports/weekly-signups.md"; echo new > "$G/reports/retention.md"; rm "$G/out/digest.md"; git -C "$G" add -A
+sh examples/demo.sh --play --reset >/dev/null && [ "$(work)" = "$four" ] && [ -f "$G/out/digest.md" ]; is demo-reset $? "$(work)"
+said=$(REX_BIN="$OUT/no-rex" sh examples/demo.sh --stage 2>&1); [ $? = 1 ] && [ -d "$G" ] && echo "$said" | grep -q "rex isn't on the PATH"; is demo-stage-needs-rex $? "$said"
+# The stage for those pictures: a session of its own in Rex, in the background. Nothing in its panes, their names or their titles may say whose computer it is.
+stages() { rex --autostart=false ls --json 2>/dev/null | node -p 'JSON.parse(require("node:fs").readFileSync(0, "utf8")).sessions.filter((s) => s.label === "rexdeck demo").map((s) => s.session_id).join("\n")' 2>/dev/null; }
+if ! command -v rex >/dev/null 2>&1 || ! rex --autostart=false ls >/dev/null 2>&1; then echo "skip  demo-stage (rex not installed, or its server isn't running)"
+elif [ -n "$(stages)" ]; then echo "skip  demo-stage (one is open already: sh examples/demo.sh --stage --stop closes it)"
+else
+  sh examples/demo.sh --stage >/dev/null; one=$(stages); sh examples/demo.sh --stage >/dev/null; two=$(stages); sleep 7
+  [ -n "$one" ] && [ "$(echo "$two" | wc -l | tr -d ' ')" = 1 ] && [ "$one" != "$two" ]; is demo-stage-one $? "$one, then $two"
+  mkdir -p "$OUT/stage"; rex session inspect "$two" --json | node -e 'const v = JSON.parse(require("node:fs").readFileSync(0, "utf8")); for (const w of v.windows) for (const b of w.layers[0].blocks) console.log(w.label, b.label, b.block_id)' > "$OUT/panes"
+  pane() { awk -v l="$1" '$2 == l { print $3 }' "$OUT/panes"; }
+  look() { rex capture -s "$two" -b "$(pane "$1")" --trim > "$OUT/stage/$1"; }
+  for p in shell files builders hub context; do look $p; rex block call -s "$two" -b "$(pane $p)" title >> "$OUT/stage/names"; done; rex window ls -s "$two" >> "$OUT/stage/names"
+  [ "$(cut -d' ' -f1,2 "$OUT/panes" | tr '\n' ',')" = "files shell,files files,boards builders,boards hub,boards context," ] && [ "$(sed -n 1p "$OUT/stage/shell")" = 'shop $' ] &&
+    grep -q "~/code/shop › reports/weekly-signups.md" "$OUT/stage/files" && grep -q "▾ reports  *│" "$OUT/stage/files" && grep -q "│ 1,221 " "$OUT/stage/files" &&
+    grep -q "NOT LAUNCHED" "$OUT/stage/builders" && grep -q "NEEDS YOU" "$OUT/stage/hub" && grep -q "Fix docs site search" "$OUT/stage/context"; is demo-stage-views $? "$(cat "$OUT/panes")"
+  # A new file while the view follows: it opens by itself.
+  rex send -s "$two" -b "$(pane files)" F; sleep 1; rex send -s "$two" -b "$(pane shell)" play; rex send-key -s "$two" -b "$(pane shell)" enter; sleep 8; cp "$OUT/stage/files" "$OUT/stage/before"; look files; look shell
+  grep -q "following ~/code/shop › reports/retention.md" "$OUT/stage/files" && grep -q "Who comes back" "$OUT/stage/files" && grep -q "writing the retention report" "$OUT/stage/shell"; is demo-play $? "$(cat "$OUT/stage/files")"
+  leaks=$(cd "$OUT/stage" && { grep -lwiF -e "$(id -un)" -e "$(hostname -s)" -- *; grep -lF -- "$HOME" *; }); [ -z "$leaks" ]; is demo-stage-no-names $? "in the pane: $leaks"
+  ids=$(cat "$D/pids"); sh examples/demo.sh --stage --stop >/dev/null; sleep 1; left=""; for p in $ids; do kill -0 "$p" 2>/dev/null && left="$left $p"; done
+  [ -n "$ids" ] && [ -z "$(stages)" ] && [ -z "$left" ] && [ ! -L /tmp/rexdeck-demo ]; is demo-stage-stop $? "still there: $(stages)$left"
+fi
 sh examples/demo.sh --stop >/dev/null
 rm -rf "$OUT"
 exit $fail

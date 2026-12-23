@@ -185,11 +185,20 @@ The rest, for narrow panes, large files, the browser, the preview and the web pa
 
 `examples/demo.sh` builds a made-up world in `examples/demo/` (gitignored). It has a fake `$HOME` with five Claude sessions, a hub called `atlas` with three background agents, a small git repo with three packets, and a config for all of it. The screenshots above come from it. Your own sessions and files are not read.
 
+For the files view, the repo has a weekly report with a chart, a moving GIF and an HTML dashboard, docs that link to each other, some TypeScript and Python, uncommitted changes of four kinds, and an output folder that git ignores.
+
 ```sh
-sh examples/demo.sh          # builds the world and prints the commands to view it
-# run the printed builders / hub / context commands in a Rex pane
-sh examples/demo.sh --stop   # stops the background processes that stand in for live sessions
+sh examples/demo.sh                 # builds the world and prints the commands to view it
+# run the printed files / builders / hub / context commands in a Rex pane
+sh examples/demo.sh --stop          # stops the background processes that stand in for live sessions
+
+sh examples/demo.sh --stage         # builds it and lays it out in a Rex session of its own, "rexdeck demo" (--show goes to it)
+sh examples/demo.sh --play          # writes a few files there, some seconds apart: press F in the files view first
+sh examples/demo.sh --play --reset  # takes them away again
+sh examples/demo.sh --stage --stop  # closes the session too
 ```
+
+[docs/recording.md](docs/recording.md) says how to take pictures of it.
 
 The fake sessions are `sleep` processes, so they look alive to rexdeck until you run `--stop`. `rexdeck agents` reads real Rex panes, so it has no demo.
 
