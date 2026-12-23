@@ -624,6 +624,62 @@ onscreen "$OUT/places-next.2.all" "How an order is placed."; is files-places-fil
 mv "$SHOP" "$SHOP-gone"; walk places-gone 140 "$W/home/code/other" P; mv "$SHOP-gone" "$SHOP"
 onscreen "$OUT/places-gone.1.all" "PLACES · 1" && ! onscreen "$OUT/places-gone.1.all" "~/code/shop"; is files-places-gone $? "$(node "$OUT/page.mjs" screen "$OUT/places-gone.1.all")"
 unset XDG_STATE_HOME
+# Following: what is written while the view runs. In a repo that ignores out/, with folders that are closed.
+mkdir -p "$OUT/live/p/docs/deep" "$OUT/live/p/shut" "$OUT/live/p/out" "$OUT/live/p/dist"; V=$(cd "$OUT/live" && pwd -P)/p; git init -q "$V"; echo 'out/' > "$V/.gitignore"
+printf '# Index\n\nStart here.\n' > "$V/index.md"; for f in docs/deep docs shut out dist; do printf '# Old\n\nFrom before.\n' > "$V/$f/old.md"; done
+live() { # name, columns, folder, what follows "files", step 1… A step that starts with ! is a command run in the folder, any other one is keys. After step N the screen is <name>.N.all
+  name=$1 cols=$2 dir=$3 args=$4; shift 4; : > "$OUT/$name.at"; : > "$OUT/$name.raw"
+  { sleep 4; for k in "$@" q; do wc -c < "$OUT/$name.raw" >> "$OUT/$name.at"
+      case "$k" in !*) (cd "$dir" && eval "${k#!}") >/dev/null 2>&1 ;; *) printf "$k" ;; esac; sleep 2; done; } |
+    (cd "$dir" && env -u REXDECK_FROM PATH="$OUT/bin:$PATH" HOME="$OUT/live" XDG_STATE_HOME="$OUT/live-state" REXDECK_CONFIG="$OUT/live.json" REX_BIN="$OUT/rex" COLORTERM=truecolor script -q -t 0 "$OUT/$name.raw" sh -c "stty cols $cols rows 30; exec node '$REPO/src/cli.ts' files $args --smoke-$$"; : > "$OUT/$name.done") >/dev/null 2>&1 &
+  pid=$! n=0; while [ ! -e "$OUT/$name.done" ] && [ $n -lt 90 ]; do sleep 1; n=$((n + 1)); done; pkill -f -- "--smoke-$$" 2>/dev/null; kill $pid 2>/dev/null; wait $pid 2>/dev/null
+  from=0 n=0; for to in $(cat "$OUT/$name.at"); do head -c "$to" "$OUT/$name.raw" > "$OUT/$name.$n.all"; tail -c +$((from + 1)) "$OUT/$name.$n.all" > "$OUT/$name.$n.raw"; from=$to n=$((n + 1)); done
+}
+echo '{}' > "$OUT/live.json"
+live follow140 140 "$V" "--follow" \
+  "!printf '# Report\n\nThe first report.\n' > docs/deep/report.md" "!{ printf '# Halves\n\nOne half'; sleep 0.2; printf ' and the other.\n'; } > docs/halves.md" b \
+  "!printf '# Late\n\nThe late one.\n' > docs/deep/late.md" '\r' e "!sleep 4; printf '# Other\n\nAnother one.\n' > docs/other.md" '\033' '!sleep 4' \
+  "!printf '# No\n\nNot this one.\n' > out/no.md" F "!sleep 4; printf '# Quiet\n\nNobody asked.\n' > shut/quiet.md"
+onscreen "$OUT/follow140.0.all" " FILES  following " && ! onscreen "$OUT/follow140.0.all" "Start here."; is follow-header $? "$(node "$OUT/page.mjs" screen "$OUT/follow140.0.all" | head -n 1)"
+onscreen "$OUT/follow140.1.all" "The first report."; is follow-opens $? "$(node "$OUT/page.mjs" screen "$OUT/follow140.1.all")"
+shows follow-opens-tree tree follow140.1.all <<'END'
+ ▾ p
+   ▸ dist
+   ▾ docs
+     ▾ deep
+         old.md
+       ● report.md
+       old.md
+   ▸ out
+   ▸ shut
+     index.md
+END
+echo "● report.md" | shows follow-opens-cursor cursor follow140.1.all
+onscreen "$OUT/follow140.2.all" "One half and the other." && [ "$(grep -aoF 'One half' "$OUT/follow140.raw" | wc -l | tr -d ' ')" = "$(grep -aoF 'One half and the other.' "$OUT/follow140.raw" | wc -l | tr -d ' ')" ]; is follow-whole $? "$(grep -ao 'One half[^│]*' "$OUT/follow140.raw" | head -n 3)"
+onscreen "$OUT/follow140.3.all" "The first report." && ! onscreen "$OUT/follow140.3.all" "One half"; is follow-back $? "$(node "$OUT/page.mjs" screen "$OUT/follow140.3.all")"
+onscreen "$OUT/follow140.4.all" "The first report." && footer follow140.4.all | grep -q ' new: late.md · ⏎ opens$'; is follow-waits-for-keys $? "$(footer follow140.4.all)"
+onscreen "$OUT/follow140.5.all" "The late one." && ! footer follow140.5.all | grep -qF 'new:'; is follow-enter $? "$(footer follow140.5.all)"
+onscreen "$OUT/follow140.7.all" "editing late.md" && onscreen "$OUT/follow140.7.all" "The late one." && footer follow140.7.all | grep -qF 'new: other.md' && ! footer follow140.7.all | grep -qF '⏎'; is follow-waits-for-editor $? "$(footer follow140.7.all)"
+onscreen "$OUT/follow140.8.all" "The late one." && footer follow140.8.all | grep -q ' new: other.md · ⏎ opens$' && onscreen "$OUT/follow140.9.all" "Another one."; is follow-then-opens $? "$(footer follow140.8.all) / $(footer follow140.9.all)"
+onscreen "$OUT/follow140.10.all" "Another one." && ! grep -qaF 'no.md' "$OUT/follow140.raw"; is follow-not-ignored $? "$(footer follow140.10.all)"
+! onscreen "$OUT/follow140.11.all" " FILES  following " && onscreen "$OUT/follow140.12.all" "Another one." && ! grep -qaE 'quiet|new:|following' "$OUT/follow140.12.raw"; is follow-off $? "$(footer follow140.12.all)"
+# From the config, also into out/ (which git ignores) and dist/ (which files.ignore names), not a kind that isn't in the list; then under the folder - goes to.
+echo '{ "files": { "follow": true, "followAlso": ["out", "dist"], "ignore": ["dist"] } }' > "$OUT/live.json"
+live also140 140 "$V" "" "!printf '# Yes\n\nAlso this one.\n' > out/yes.md" "!printf '# Built\n\nThe built one.\n' > dist/built.md" "!echo 'plain words' > docs/words.txt" - "!sleep 4; printf '# Beside\n\nBeside the project.\n' > ../beside.md"
+onscreen "$OUT/also140.1.all" "Also this one."; is follow-also-git-ignored $? "$(node "$OUT/page.mjs" screen "$OUT/also140.1.all")"
+onscreen "$OUT/also140.2.all" "The built one." && [ "$(node "$OUT/page.mjs" cursor "$OUT/also140.2.all")" = "● built.md" ]; is follow-also-in-tree $? "$(node "$OUT/page.mjs" tree "$OUT/also140.2.all")"
+onscreen "$OUT/also140.3.all" "The built one." && ! footer also140.3.all | grep -qF 'new:'; is follow-types $? "$(footer also140.3.all)"
+onscreen "$OUT/also140.5.all" "Beside the project."; is follow-new-root $? "$(node "$OUT/page.mjs" screen "$OUT/also140.5.all")"
+# The open file changes: it stays where it is read, and at its end it goes on. In a narrow pane the page comes up. A page that is
+# read, not at its top, is left alone for 30 seconds.
+echo '{}' > "$OUT/live.json"; { echo '# Log'; n=1; while [ $n -le 90 ]; do echo "- entry $n"; n=$((n + 1)); done; } > "$V/log.md"
+live grows140 140 "$V" "--follow log.md" d "!sleep 4; printf '# Read\n\nWorth reading.\n' > docs/read.md" "!sleep 20" b "!echo '- entry 91' >> log.md" G "!echo '- entry 92' >> log.md"
+top=$(node "$OUT/page.mjs" rows "$OUT/grows140.1.all" "entry" 1)
+onscreen "$OUT/grows140.2.all" "$top" && footer grows140.2.all | grep -q ' new: read.md · ⏎ opens$' && onscreen "$OUT/grows140.3.all" "Worth reading."; is follow-waits-for-reader $? "$(footer grows140.2.all) / $(footer grows140.3.all)"
+[ "$(node "$OUT/page.mjs" rows "$OUT/grows140.5.all" "entry" 1)" = "$top" ] && footer grows140.5.all | grep -q ' of 93$'; is follow-keeps-place $? "$top, then $(node "$OUT/page.mjs" rows "$OUT/grows140.5.all" "entry" 1), $(footer grows140.5.all)"
+onscreen "$OUT/grows140.7.all" "entry 92"; is follow-end $? "$(footer grows140.7.all)"
+live follow80 80 "$V" "--follow" "!printf '# Small\n\nIn a small pane.\n' > docs/small.md"
+onscreen "$OUT/follow80.0.all" " FILES  following 1/2 " && onscreen "$OUT/follow80.1.all" " FILES  following 2/2 " && onscreen "$OUT/follow80.1.all" "In a small pane."; is follow-narrow $? "$(node "$OUT/page.mjs" screen "$OUT/follow80.1.all")"
 # Pictures. Under script no terminal answers the question about graphics, so they are drawn in half blocks.
 node test/image.ts || fail=1 # what a file is, how large it is drawn and its pixels: a line of its own for each case
 mkdir -p "$OUT/pics" "$OUT/few"; rm -f "$OUT"/clip.*; P=$(cd "$OUT/pics" && pwd -P); cp test/fixtures/images/* "$P/"; NODE=$(command -v node)

@@ -1,6 +1,6 @@
 // rexdeck files — a folder tree beside a reader for markdown, HTML and code. Built on vercel-labs/tui.
 //
-//   rexdeck files [--recent] [PATH]
+//   rexdeck files [--recent] [--follow] [PATH]
 //
 // PATH is a folder (its tree) or a file (that file open, with the tree of its folder). Without PATH:
 // the folders in config.json → files.roots, else the project (the nearest folder up that holds .git) of the pane the
@@ -12,6 +12,8 @@
 // folder under the cursor, ~ at home; ` goes back to where it started before, P lists the places used lately (kept in the
 // state folder); z closes every folder and Z opens the way to the open file. t (or --recent)
 // shows the newest markdown, HTML and image files under the same folders instead, read again every 10 seconds.
+// F (or --follow, or files.follow) opens each file that is written there by itself, but not while you are using the page
+// (src/recent.ts watches the folders); then the footer names it and Enter opens it.
 // Right: the open file. Markdown is rendered; HTML is shown as text; code gets colours and line numbers; other
 // text is shown as it is. A picture is drawn in the pane (src/image.ts reads it), a GIF plays, and an SVG shows its source.
 // o opens a markdown, HTML or image file in the browser (src/preview.ts serves it, from the
@@ -25,7 +27,7 @@
 // is seen too. `--open FILE` is what v passes to the copy it starts, so the same file is open there.
 
 import { execFile, execFileSync, spawn } from "node:child_process"
-import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { closeSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { basename, dirname, extname, join, relative, sep } from "node:path"
 import { stripVTControlCharacters } from "node:util"
@@ -40,7 +42,7 @@ import { FRONTMATTER, LONG, blocksOf, pageLines, type Block } from "../md-html.t
 import { anchorOf, headings, links, type Heading, type Link } from "../md-outline.ts"
 import { moveSelf, paneCwd } from "../place.ts"
 import { startPreview, type Preview } from "../preview.ts"
-import { IMAGES, recentFiles, type RecentFile } from "../recent.ts"
+import { IMAGES, recentFiles, watchFiles, type RecentFile } from "../recent.ts"
 import { amount, goesOn, kept, lineAt, same, shown, startOf, textOf, union, wordAt, type Pos, type Range, type Span } from "../selection.ts"
 
 // tui reads a plain number as a 256-palette index; truecolor must be "#rrggbb".
@@ -75,6 +77,8 @@ const stat = (p: string) => { try { return statSync(p) } catch { return undefine
 const isDir = (p: string) => !!stat(p)?.isDirectory()
 /** A name the tree leaves out. */
 const hidden = (name: string) => name.startsWith(".") || HIDE.has(name)
+/** What tells a file from the one that was there before. */
+const signOf = (st: ReturnType<typeof stat>) => (st ? `${st.mtimeMs}:${st.size}:${st.ino}` : "gone")
 const isUnder = (p: string, dir: string) => p.startsWith(dir.endsWith(sep) ? dir : dir + sep)
 const tilde = (p: string) => (p === HOME ? "~" : p.startsWith(HOME + sep) ? "~" + p.slice(HOME.length) : p)
 const clamp = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, n))
@@ -202,6 +206,7 @@ function setRoot(to: string, on = to) {
   list(to)
   Object.assign(state, { cur: keyOf(0, on), follow: true })
   notePlace()
+  watchRoots()
   if (server) void previewServer()
 }
 
@@ -294,6 +299,7 @@ function goTo(to: string[], file?: string) {
     if (open !== was?.file) reveal(open.path)
   }
   notePlace()
+  watchRoots()
   if (server) void previewServer()
 }
 
@@ -330,6 +336,8 @@ type Doc = {
   page?: Page; outline?: { heads: Heading[]; links: Link[]; images: Link[] }
   /** Asked for since the last frame: the line to go to (-1: none), and how many headings on (+) or back (-). */
   jump: number; step: number
+  /** Changed while its end was on the screen: with the next frame, the new end is. */
+  toEnd?: boolean
   /** The line last jumped to, marked in the margin until you scroll; -1 for none. */
   mark: number
   /** Shown because the list's cursor rested on it, and not looked at in the reader since: ⌫ doesn't come back to it. */
@@ -338,14 +346,20 @@ type Doc = {
   say: string
 }
 
+/** What a file is, by its name. */
+function kindByName(path: string): Doc["kind"] {
+  const ext = extname(path).toLowerCase()
+  return MARKDOWN.has(ext) ? "markdown" : HTML.has(ext) ? "html" : ext === ".svg" ? "svg" : IMAGE.has(ext) ? "image" : CODE.has(ext) || CODE_NAMES.has(basename(path)) ? "code" : "text"
+}
+
 /** Open a file, remembering the one it replaces for Backspace. */
 function openFile(path: string, remember = true): Doc {
   const was = state.doc
+  if (following.next === path) following.next = ""
   if (was?.path === path) return was
+  following.byHand = Date.now()
   if (was && remember && !was.passed) state.back = [...state.back.slice(-99), { path: was.path, raw: was.raw, offset: was.offset }]
-  const ext = extname(path).toLowerCase()
-  const kind = MARKDOWN.has(ext) ? "markdown" : HTML.has(ext) ? "html" : ext === ".svg" ? "svg" : IMAGE.has(ext) ? "image" : CODE.has(ext) || CODE_NAMES.has(basename(path)) ? "code" : "text"
-  const d: Doc = { path, kind, own: kind, raw: false, offset: 0, sig: "", version: 0, at: 0, size: 0, seen: false, source: "", front: [], body: "", count: 0, skip: 0, jump: -1, step: 0, mark: -1, say: "" }
+  const kind = kindByName(path), d: Doc = { path, kind, own: kind, raw: false, offset: 0, sig: "", version: 0, at: 0, size: 0, seen: false, source: "", front: [], body: "", count: 0, skip: 0, jump: -1, step: 0, mark: -1, say: "" }
   load(d)
   return state.doc = d
 }
@@ -408,6 +422,96 @@ function showOpen() {
   else if (newest.files.some((f) => f.path === state.doc!.path)) { state.cur = state.doc.path; state.follow = true }
 }
 
+// ── following ────────────────────────────────────────────────────────────────────────────
+const QUIET = 5000, READING = 30_000 // ms after a key, and after opening a file by hand, in which the page is yours
+const TYPES = new Set<string>(Array.isArray(CFG.followTypes) ? CFG.followTypes : [])
+const typeOf = (path: string) => { const kind = kindByName(path); return kind === "image" || kind === "svg" ? "pictures" : kind }
+const following = {
+  on: argv().includes("--follow") || (CFG.follow === true && !argv().includes("--no-follow")),
+  /** The folders being watched, and what ends that. */
+  roots: "", watch: undefined as { close(): void } | undefined,
+  /** A file that was written while the page was in use: it waits here. */
+  next: "",
+  /** When a key was last pressed, and the open file opened by hand; 0 for one that following opened. */
+  key: 0, byHand: 0,
+}
+
+/** Watch the folders the tree starts at now, or none when following is off. */
+function watchRoots() {
+  const roots = following.on ? placeKey(ROOTS) : ""
+  if (roots === following.roots) return
+  following.watch?.close()
+  following.roots = roots
+  if (!ROOTS.some((r) => isUnder(following.next, r))) following.next = ""
+  following.watch = roots ? watchFiles([...ROOTS], { wants: (p) => TYPES.has(typeOf(p)), fits: showsWell, ignore: CFG.ignore, also: CFG.followAlso, every: RECENT_EVERY }, written) : undefined
+}
+/** Whether the page can show a file: not one that is too large, and not a binary one that has no name for what it is. */
+function showsWell(f: RecentFile): boolean {
+  const type = typeOf(f.path)
+  if (type === "pictures") return f.size <= MAX_IMAGE
+  if (f.size > MAX * MB) return false
+  if (type !== "text") return true
+  try {
+    const fd = openSync(f.path, "r"), head = Buffer.alloc(4096)
+    try { return !head.subarray(0, readSync(fd, head)).includes(0) } finally { closeSync(fd) }
+  } catch { return false }
+}
+
+/** A file was written: show it, unless the page is in use. The open one is only read again. */
+function written(f: RecentFile) {
+  if (f.path === state.doc?.path) { if (!state.select) reload(state.doc) }
+  else { following.next = f.path; showNext() }
+  if (!state.select) app.redraw()
+}
+/** Whether someone is at work on what shows now, so that nothing may take its place. */
+function inUse(): boolean {
+  const now = Date.now(), d = state.doc
+  return !!state.edit || !!state.sel || !!state.drag || state.select || !!state.list || state.help || state.typing || now - following.key < QUIET
+    || (!!d && now - following.byHand < READING && Math.min(d.offset, maxTop()) > 0)
+}
+/** Open the file that waits, once nothing speaks against it. */
+function showNext() {
+  if (following.next && !stat(following.next)) following.next = ""
+  if (following.next && !inUse()) openNext()
+}
+/** Open it now, with the tree open down to it. The focus stays where it is, but in a narrow pane the page shows. */
+function openNext(byHand = false) {
+  const path = following.next
+  if (!path) return
+  following.next = ""
+  if (state.doc) state.doc.passed = false // b comes back to it, also when only the cursor rested on it
+  openFile(path)
+  if (!byHand) following.byHand = 0
+  Object.assign(state, { filter: "", typing: false })
+  if (state.narrow || byHand) state.focus = "reader"
+  if (state.recent) { // on top of the newest files, without reading them all again
+    const st = stat(path)
+    if (st && (IMAGE.has(extname(path).toLowerCase()) || kindByName(path) === "markdown" || kindByName(path) === "html")) newest.files = [{ path, mtimeMs: st.mtimeMs, size: st.size }, ...newest.files.filter((f) => f.path !== path)]
+    if (newest.files.some((f) => f.path === path)) Object.assign(state, { cur: path, follow: true })
+    return
+  }
+  // A folder the tree leaves out, but files.followAlso doesn't, comes into it.
+  const root = ROOTS.find((r) => isUnder(path, r))
+  for (let dir = dirname(path); root && isUnder(dir, root); dir = dirname(dir)) if (hidden(basename(dir)) && !came.has(dir)) { came.add(dir); listings.delete(dirname(dir)) }
+  reveal(path)
+}
+/** What the footer says of a file that waits. Where Enter is something else, only its name. */
+const news = (enter = true) => (following.next ? `new: ${truncate(basename(following.next), 40)}${enter ? " · ⏎ opens" : ""}` : "")
+
+/** F, when no file waits: turn following on or off. */
+function followKey() {
+  following.on = !following.on
+  watchRoots()
+  flash(following.on ? "following: a file that is written here opens by itself" : "not following any more")
+}
+
+/** Read the open file again if it changed. While following, a page that shows its end goes on to the new one. */
+function reload(d: Doc) {
+  const atEnd = following.on && laid.path === d.path && maxTop() > 0 && d.offset === maxTop(), version = d.version
+  load(d)
+  if (atEnd && d.version !== version) d.toEnd = true
+}
+
 /** The page's headings and links. Only markdown and HTML pages have them. */
 function outline(d: Doc) {
   if (d.outline) return d.outline
@@ -467,8 +571,7 @@ const size = (n: number) => (n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)}
 
 /** Read the file again if it changed. It is looked up by path each time, so a replaced file is just a changed one. */
 function load(d: Doc) {
-  const st = stat(d.path)
-  const sig = st ? `${st.mtimeMs}:${st.size}:${st.ino}` : "gone"
+  const st = stat(d.path), sig = signOf(st)
   if (sig === d.sig) return
   const name = basename(d.path)
   Object.assign(d, { sig, version: d.version + 1, at: st?.mtimeMs ?? 0, size: st?.size ?? 0, source: "", front: [], body: "", count: 0, skip: 0, page: undefined, outline: undefined, mark: -1, say: "" })
@@ -1093,6 +1196,7 @@ function view(frame: Frame) {
 
   // Header.
   let x = text(frame, 1, head.y, " FILES ", s(C.bg, C.badge, { bold: true })) + 1
+  if (following.on) x = text(frame, x, head.y, "following", s(C.accent)) + 1
   if (state.narrow) x = text(frame, x, head.y, state.focus === "tree" ? "1/2" : "2/2", s(C.faint)) + 1
   const facts = d && !d.say ? d.kind === "image" ? `${d.raw ? "details" : "picture"} · changed ${age(d.at)} ago` : `${d.raw && d.kind !== "text" && !state.edit ? "raw · " : ""}${d.count} line${d.count === 1 ? "" : "s"} · changed ${age(d.at)} ago` : ""
   // That a page is shown as text matters more than the facts: without room for both, it stays.
@@ -1159,12 +1263,13 @@ function view(frame: Frame) {
     : [...first, "↑↓ scroll", ...(d ? ["J K next file"] : []), ...mine, ...back, ...(d && d.kind !== "text" ? [`r ${d.kind === "image" ? "picture" : d.kind === "svg" ? (d.raw ? "source" : "details") : d.raw ? "rendered" : "raw"}`] : []),
       ...(d ? [`o ${isPage(d) ? "browser" : "its app"}`, ...(d.kind === "image" ? [] : ["e edit"]), "s select", "c copy", ...(page && codeBlocks(d).length ? ["C copy code"] : []), "y copy path"] : []), ...later, other, "g G ends", "v move", "q close", "? keys"]
   const top = Math.min(d?.offset ?? 0, maxTop())
-  const place = editor ? [state.flash || busy(), W < 70 ? where.replace(/line (\d+), column /, "$1:") : where].filter(Boolean).join(" · ") : state.flash || busy() || (d && !state.edit && !d.say && state.body.rows && state.total > state.body.rows ? `${top + 1}–${Math.min(state.total, top + state.body.rows)} of ${state.total}` : "")
+  const wrote = news(!editor && !state.typing && !state.select), told = [state.flash || busy(), wrote].filter(Boolean).join(" · ")
+  const place = editor ? [told, W < 70 ? where.replace(/line (\d+), column /, "$1:") : where].filter(Boolean).join(" · ") : told || (d && !state.edit && !d.say && state.body.rows && state.total > state.body.rows ? `${top + 1}–${Math.min(state.total, top + state.body.rows)} of ${state.total}` : "")
   // What doesn't fit goes, the last key (? lists them all) staying; while editing, the first.
   const free = Math.max(0, W - widthOf(place) - 4)
   while (keys.length > (state.select || editor ? 1 : 2) && widthOf(keys.join(" · ")) > free) keys.splice(editor ? -1 : -2, 1)
   text(frame, 1, foot.y, truncate(keys.join(" · "), free), s(C.faint))
-  if (place) text(frame, Math.max(1, W - widthOf(place) - 1), foot.y, truncate(place, W - 2), s(state.flash || busy() ? C.accent : C.faint, C.bg, { bold: !!state.flash }))
+  if (place) text(frame, Math.max(1, W - widthOf(place) - 1), foot.y, truncate(place, W - 2), s(told ? C.accent : C.faint, C.bg, { bold: !!state.flash || !!wrote }))
 }
 /** What your own commands are doing, while they run. */
 const busy = () => (state.running.length ? `${state.running.join(", ")}…` : "")
@@ -1217,6 +1322,7 @@ function drawReader(frame: Frame, s: Style) {
   // Laid out again: a selection stays when the same text is still there, as when a line is added at the end.
   if (laid !== was && !(state.sel && laid.path === was.path && textOf(lines, state.sel) === textOf(was.lines, state.sel))) state.sel = state.drag = undefined
   land(state.doc)
+  if (state.doc.toEnd) Object.assign(state.doc, { offset: maxTop(), toEnd: false })
   // The offset itself is left alone: a file caught half-written, or gone for a moment, comes back where you were.
   const top = Math.min(state.doc.offset, maxTop())
   if (state.select) {
@@ -1305,6 +1411,7 @@ const KEYS: [string, string][] = [
   ["E", "edit the file here, also when files.editor is set"],
   ["editing", "ctrl+s saves, esc closes and asks first when something isn't saved; ctrl+z and ctrl+y undo and redo, shift or the mouse selects, ctrl+c and ctrl+x copy and cut; shift+tab or a click goes to the tree, w back"],
   ["t", "the tree, or the newest markdown, HTML and image files in its folders"],
+  ["F", "follow: a file that is written or changed in the tree's folders opens by itself. While you are using the page it waits: the footer names it, and ⏎ or F opens it"],
   ["drag", "in the reader: select text, copied when you let go; past the edge it scrolls. A double click takes the word, a triple click the line"],
   ...(OWN.has("a") ? [] : [["a", "select the whole page and copy it as it is shown"] as [string, string]]),
   ["esc", "clear the selection (without one: back to the tree)"],
@@ -1330,6 +1437,8 @@ function drawHelp(frame: Frame, main: Rect, footY: number, s: Style) {
     text(frame, box.x + 16, box.y + 1 + i, truncate(r.t, box.columns - 18), s(C.text, C.sel))
   })
   text(frame, 1, footY, list.length > fit ? `↑↓ scroll (${state.helpTop + 1}–${state.helpTop + fit} of ${list.length}) · any other key closes` : "any key closes", s(C.faint))
+  const wrote = news(false)
+  if (wrote) text(frame, Math.max(1, main.columns - widthOf(wrote) - 1), footY, wrote, s(C.accent, C.bg, { bold: true }))
 }
 
 /** The open list, over both panes. */
@@ -1347,9 +1456,9 @@ function drawList(frame: Frame, main: Rect, footY: number, s: Style) {
     const end = text(frame, x + 2, y, truncate(r.text, w - 2), s(r.off ? C.faint : C.text, bg, { bold: on && !r.off })) + 2
     if (r.note && x + w - end > 5) text(frame, end, y, truncate(r.note, x + w - end), s(C.faint, bg))
   })
-  const at = state.flash || (l.rows.length > fit ? `${l.cur + 1} of ${l.rows.length}` : "")
+  const at = [state.flash, news(false)].filter(Boolean).join(" · ") || (l.rows.length > fit ? `${l.cur + 1} of ${l.rows.length}` : "")
   text(frame, 1, footY, truncate(`↑↓ choose · ⏎ ${l.verb} · q close`, main.columns - widthOf(at) - 4), s(C.faint))
-  if (at) text(frame, Math.max(1, main.columns - widthOf(at) - 1), footY, truncate(at, main.columns - 2), s(state.flash ? C.accent : C.faint, C.bg, { bold: !!state.flash }))
+  if (at) text(frame, Math.max(1, main.columns - widthOf(at) - 1), footY, truncate(at, main.columns - 2), s(state.flash || following.next ? C.accent : C.faint, C.bg, { bold: !!state.flash || !!following.next }))
 }
 /** Where a list's rows are: under its title, its second line and an empty one. */
 const listBox = (main: Rect): Rect => { const top = state.list?.sub ? 3 : 2; return { x: main.x, y: main.y + top, columns: main.columns, rows: main.rows - top } }
@@ -1953,6 +2062,7 @@ if (argv().includes("--recent")) showRecent(true)
 notePlace()
 
 askForClicks()
+watchRoots()
 const app = runApp({
   view,
   mouse: { motion: true },
@@ -1961,6 +2071,7 @@ const app = runApp({
       if (key.text !== "Gi=31;OK") return false
       return frame.graphics = true
     }
+    if (key.mouse?.action !== "move") following.key = Date.now()
     const is = (k: string) => matchesShortcut(key, k)
     const ch = key.name === "char" && !key.ctrl && !key.alt ? key.text : ""
     // Any key but the ones that move on is about the file the cursor is on, also when that one isn't shown yet.
@@ -1998,13 +2109,15 @@ const app = runApp({
       else return false
       return true
     }
+    if (following.next && (is("enter") || ch === "F")) { leave(() => openNext(true)); return true }
+    if (ch === "F") { followKey(); return true }
     if (is("tab") || is("shift+tab") || ch === "w") { state.focus = state.focus === "tree" ? "reader" : "tree"; return true }
     if (ch === "?") { state.help = true; return true }
     if (ch === "q") { leave(() => quit(0)); return true }
     if (ch === "v") {
       // The new copy starts in another folder: name the root and the open file in full.
       const asConfig = FROM_CONFIG && (ROOTS.length > 1 || ROOTS[0] === CFG.roots[0])
-      const args = [...(asConfig ? [] : [ROOTS[0]!]), ...(state.recent ? ["--recent"] : []), ...(state.doc ? ["--open", state.doc.path] : [])]
+      const args = [...(asConfig ? [] : [ROOTS[0]!]), ...(state.recent ? ["--recent"] : []), ...(following.on ? ["--follow"] : CFG.follow === true ? ["--no-follow"] : []), ...(state.doc ? ["--open", state.doc.path] : [])]
       leave(() => flash(moveSelf("files", args, () => quit(0))))
       return true
     }
@@ -2065,7 +2178,8 @@ let seconds = 0
 setInterval(() => {
   if (state.select) return // anything drawn now would undo the selection in the terminal
   // A large file is laid out again as a whole, so a log that grows is looked at less often.
-  if (state.doc && (!large(state.doc) || ++seconds % 5 === 0)) load(state.doc)
+  if (state.doc && (!large(state.doc) || ++seconds % 5 === 0)) reload(state.doc)
+  showNext()
   if (state.recent && state.tree.rows && Date.now() - newest.at >= RECENT_EVERY) readNewest()
   for (const dir of listings.keys()) {
     list(dir)

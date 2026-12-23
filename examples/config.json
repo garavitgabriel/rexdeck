@@ -27,6 +27,18 @@
     ],
     "narrow": 90,
     "maxSize": 20,
+    "follow": false,
+    "followTypes": [
+      "markdown",
+      "html",
+      "pictures"
+    ],
+    "followAlso": [
+      "out"
+    ],
+    "inlineImages": {
+      "maxRows": 20
+    },
     "editor": "nvim {file}",
     "browser": "rex open {url}",
     "preview": {
