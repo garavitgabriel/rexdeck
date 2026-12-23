@@ -1,5 +1,5 @@
-// headings() and links() on one page that has a bit of everything, and on the odd cases one by one.
-import { headings, links } from "../src/md-outline.ts"
+// headings(), links() and anchorOf() on one page that has a bit of everything, and on the odd cases one by one.
+import { anchorOf, headings, links } from "../src/md-outline.ts"
 
 let bad = 0
 const check = (name: string, got: unknown, want: unknown) => {
@@ -66,5 +66,10 @@ check("a wiki link in a table", one("| [[a\\|b]] | [c](d) |"), [["b", "a", 0], [
 check("[[name.md]] gets no second .md, [[#part]] is an anchor", targets("[[a.md]] [[#part]]"), [["file", "/home/me/docs/a.md"], ["anchor", "#part"]])
 check("a file with a line number is a file, mailto: is a url", targets("[a](cli.ts:42) [b](mailto:x@y.z)"), [["file", "/home/me/docs/cli.ts:42"], ["url", "mailto:x@y.z"]])
 check("an absolute path, <a path with spaces>, a bad % code", targets("[a](/etc/hosts) [b](<my notes.md>) [c](100%.md)"), [["file", "/etc/hosts"], ["file", "/home/me/docs/my notes.md"], ["file", "/home/me/docs/100%.md"]])
+
+const anchors = (...names: string[]) => names.map(anchorOf)
+check("an anchor: lower case, spaces to -, punctuation dropped", anchors("Next steps", "What's left?", "r4-06: links & headings", "`src/a_b.ts`"), ["next-steps", "whats-left", "r4-06-links--headings", "srca_bts"])
+check("an anchor keeps other scripts and accents", anchors("Año 2026", "日本語 の 見出し", "🚀 Launch"), ["año-2026", "日本語-の-見出し", "-launch"])
+check("an anchor of an anchor is itself", anchors("next-steps", ""), ["next-steps", ""])
 
 console.log(bad ? `${bad} failed` : "all ok"); process.exit(bad ? 1 : 0)

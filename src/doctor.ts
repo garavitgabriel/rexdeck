@@ -2,7 +2,7 @@
 import { execFileSync } from "node:child_process"
 import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
-import { CONFIG_PATH, SRC, STATE_DIR, loadConfig } from "./config.ts"
+import { CONFIG_PATH, FILES_KEYS, SRC, STATE_DIR, loadConfig } from "./config.ts"
 const ok = (b: boolean) => (b ? "✓" : "✗")
 const has = (bin: string, args: string[]) => { try { return execFileSync(bin, args, { encoding: "utf8" }).trim().split("\n")[0] } catch { return "" } }
 const major = Number(process.versions.node.split(".")[0])
@@ -23,11 +23,20 @@ if (existsSync(CONFIG_PATH)) {
     console.log(`${ok(!problems.length)} config schema: ${problems.length ? problems.length + " problem" + (problems.length > 1 ? "s" : "") : "no problems"}`)
     for (const p of problems) console.log(`  ${p}`)
   }
+  for (const p of deadKeys(user)) console.log(`✗ ${p}`)
 }
 const c = loadConfig()
 console.log(`  builders: ${c.builders.repos.length ? c.builders.repos.length + " repos" : "scan " + c.builders.scanRoot} · ${c.builders.returns.length} returns folders`)
 for (const [k, h] of Object.entries(c.hubs)) console.log(`  hub ${k}${k === c.defaultHub ? " (default)" : ""}: ${h.label} · state ${h.state?.path && existsSync(h.state.path.replace(/^~/, process.env.HOME!)) ? "✓" : "✗"}`)
 console.log(`  state: ${STATE_DIR}`)
+
+/** The files.commands entries that can never run: the files view uses the key itself, or it isn't one character. */
+function deadKeys(user: unknown): string[] {
+  const own = (user as { files?: { commands?: object } } | null)?.files?.commands
+  return Object.keys(own && typeof own === "object" ? own : {}).flatMap((k) =>
+    FILES_KEYS.includes(k) ? [`files.commands: the files view already uses the key ${JSON.stringify(k)}, so this entry is ignored`]
+    : [...k].length !== 1 ? [`files.commands: ${JSON.stringify(k)} is not a single character, so this entry is ignored`] : [])
+}
 
 // A small JSON Schema checker: just the parts config.schema.json uses (type, properties, additionalProperties,
 // items, enum, required, minItems/maxItems, local $ref). Problems are warnings: doctor still exits 0.

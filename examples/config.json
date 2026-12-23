@@ -25,7 +25,17 @@
       "dist",
       "build"
     ],
-    "editor": "nvim {file}"
+    "editor": "nvim {file}",
+    "commands": {
+      "s": {
+        "label": "to a session",
+        "send": "Read {file} and "
+      },
+      "m": {
+        "label": "read later",
+        "run": "echo {file} >> ~/notes/read-later.txt"
+      }
+    }
   },
   "hubs": {
     "myhub": {

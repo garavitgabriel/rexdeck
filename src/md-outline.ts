@@ -15,6 +15,12 @@ export function headings(source: string): Heading[] {
   })
 }
 
+/** The anchor GitHub gives a heading: `Next steps!` is `next-steps`. A page's second heading of that name gets `-1`
+ *  after it, the third `-2`: that is up to the caller. */
+export function anchorOf(heading: string): string {
+  return heading.trim().toLowerCase().replace(/[^\p{L}\p{M}\p{Nd}\p{Pc}\- ]/gu, "").replaceAll(" ", "-")
+}
+
 // Link text may hold one level of [ ], a target one level of ( ).
 const TEXT = String.raw`\[(?<label>(?:[^\[\]\\]|\\[\s\S]|\[[^\[\]]*\])*)\]`
 const TARGET = String.raw`\(\s*(?:<(?<angled>[^<>\n]*)>|(?<target>(?:[^\s()\\]|\\.|\([^\s()]*\))*))(?:\s+(?:"[^"]*"|'[^']*'|\([^()]*\)))?\s*\)`

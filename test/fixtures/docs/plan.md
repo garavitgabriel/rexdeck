@@ -5,7 +5,7 @@ review: monday
 ---
 # Quarterly plan
 
-This quarter has **three goals** and one rule: *ship small*. The long version of each goal lives in `notes/second.md`.
+This quarter has **three goals** and one rule: *ship small*. The long version of each goal lives in [the goals page](notes/second.md).
 
 ## Goals
 

@@ -106,6 +106,32 @@
         "editor": {
           "type": "string",
           "description": "Command the e key runs in a new pane to edit the open file, for example \"nvim {file}\". {file} is the file's path; without it the path is added at the end. Not run through a shell. Empty or missing: $VISUAL, then $EDITOR."
+        },
+        "commands": {
+          "type": "object",
+          "description": "Your own keys in the files view: one character → what it does with the open file. A key the view uses itself is ignored; rexdeck doctor names it.",
+          "additionalProperties": {
+            "type": "object",
+            "description": "One key: give it run or send (run wins when both are set).",
+            "additionalProperties": false,
+            "properties": {
+              "label": {
+                "type": "string",
+                "description": "Name shown in the footer and in the ? list."
+              },
+              "run": {
+                "type": "string",
+                "description": "Shell command, started in the file's folder. {file} is the file's path, already quoted."
+              },
+              "send": {
+                "type": "string",
+                "description": "Text typed into the prompt of a Claude session you pick, without pressing Enter. {file} is the file's path."
+              }
+            },
+            "required": [
+              "label"
+            ]
+          }
         }
       }
     },

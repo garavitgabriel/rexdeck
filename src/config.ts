@@ -39,6 +39,13 @@ export type HubConfig = {
   draftKeys?: string[]
 }
 
+/** One of your own keys in the files view: `run` is a shell command, `send` is text typed (not sent) into a Claude
+ *  session you pick. `{file}` in either is the open file's path. */
+export type FileCommand = { label: string; run?: string; send?: string }
+
+/** The one-character keys the files view uses itself, so `files.commands` can't have them. */
+export const FILES_KEYS = [..."bdeghjklnopqrtuvwxyG[]/? "]
+
 /** Regex strings (case-insensitive) that pick a builder return's "## " sections by meaning. */
 export type ReturnHeadings = { questions: string; decisions: string; deviations: string; shipped: string }
 
@@ -52,7 +59,7 @@ export type Config = {
   }
   /** The files view: folders it opens without a PATH, names it leaves out, and the command its e key runs
    *  ({file} is the path; without it the path goes at the end). No editor: $VISUAL, then $EDITOR. */
-  files: { roots: string[]; ignore: string[]; editor?: string }
+  files: { roots: string[]; ignore: string[]; editor?: string; commands: Record<string, FileCommand> }
   hubs: Record<string, HubConfig>
   defaultHub?: string
 }
@@ -61,7 +68,7 @@ export const DEFAULT_HEADINGS: ReturnHeadings = { questions: "question|needs? yo
 
 const DEFAULTS: Config = {
   builders: { returns: [], repos: [], scanRoot: "~/Projects", days: 14, silentHours: 3, every: 30, questionPattern: DEFAULT_HEADINGS.questions, headings: DEFAULT_HEADINGS },
-  files: { roots: [], ignore: [] },
+  files: { roots: [], ignore: [], commands: {} },
   hubs: {},
 }
 

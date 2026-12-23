@@ -4,7 +4,7 @@
 //   rexdeck builders        chief's triage board for parallel builder worktrees
 //   rexdeck context [pid]   live context/token view of one Claude session
 //   rexdeck hub [name]      cockpit for your all-day hub session: needs you, in progress, done today
-//   rexdeck files [PATH]    a folder tree beside a rendered markdown and code reader
+//   rexdeck files [PATH]    a folder tree beside a rendered markdown and code reader (--recent: the newest files first)
 //   rexdeck keys            install ctrl+b key bindings into Rex
 //   rexdeck doctor          check node, rex, gh, config
 //   rexdeck init            starter config, returns folder and templates (--returns DIR, --dry-run)
