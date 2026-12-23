@@ -16,7 +16,7 @@ import { execFile } from "node:child_process"
 import { moveSelf } from "../place.ts"
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { matchesShortcut, paint, runApp, split, text, truncate, type Frame } from "tui"
+import { createMarkdown, drawLines, matchesShortcut, paint, runApp, split, text, truncate, type Frame, type Line, type StyleInput } from "tui"
 import { expand, HOME, loadConfig, STATE_DIR, type HubConfig } from "../config.ts"
 import { sessionColor } from "../session-color.ts"
 
@@ -219,7 +219,8 @@ const state = {
   hub: undefined as Session | undefined, pane: "", paneSession: "", rexState: "", ctx: { pct: -1, stale: true },
   kv: {} as Record<string, string>, waiting: [] as Item[], rollup: [] as Item[], yours: [] as Item[], running: [] as Item[], doneTasks: [] as Item[], agents: [] as Agent[],
   relay: "", col: "needs" as Col, cursor: { needs: 0, progress: 0, done: 0 } as Record<Col, number>,
-  reader: null as null | { title: string; lines: string[]; offset: number; agent?: string }, flash: "", flashBad: false, flashAt: 0, armed: "", armedAt: 0, scanned: 0,
+  /** `md` is an agent's result: `lines` is then what the last draw laid out of it. */
+  reader: null as null | { title: string; lines: string[] | Line[]; offset: number; agent?: string; md?: string }, flash: "", flashBad: false, flashAt: 0, armed: "", armedAt: 0, scanned: 0,
   /** "+N more of yours" expanded; hub menu (m) open; key overlay (?) open. */
   foldOpen: false, menu: false, help: false,
   /** s: pick another live session to hand the selected item to. */
@@ -580,11 +581,30 @@ function column(frame: Frame, r: { x: number; y: number; columns: number; rows: 
   if (rows.length > fit) text(frame, r.x + r.columns - 10, r.y + r.rows - 1, `${off + 1}-${Math.min(rows.length, off + fit)}/${rows.length}`, s(C.faint, C.panel))
 }
 
+let md: undefined | ReturnType<typeof createMarkdown>
+/** An agent's result as rendered markdown, in the cockpit's colors on the reader's panel. */
+function resultLines(frame: Frame, source: string, w: number): Line[] {
+  const onPanel = (i: StyleInput = {}) => frame.styles.style({ ...i, fg: i.fg ?? hex(C.text), bg: i.bg ?? hex(C.panel) })
+  const heading = { fg: hex(C.accent), bold: true }
+  // tui writes plain text as style 0, the terminal's own colors, which would punch holes in the panel: 0 stays 0
+  // while it lays out (it tells quotes by it) and gets the panel's colors here.
+  md ??= createMarkdown({ ...frame.styles, style: (i) => frame.styles.style(i) && onPanel(i) },
+    { ...frame.theme, heading, primary: heading, code: { fg: hex(0xffcf70) }, link: { fg: hex(C.accent), underline: true }, muted: { fg: hex(C.sub) } })
+  return md.lines(source, w).map((line) => line.map((x) => (x.style ? x : { text: x.text, style: onPanel() })))
+}
+
 function drawReader(frame: Frame, main: any, foot: any, s: (fg: number, bg?: number, e?: object) => number) {
   const rd = state.reader!
   paint(frame, main, s(C.text, C.panel))
   text(frame, main.x + 2, main.y, truncate(rd.title, main.columns - 4), s(C.accent, C.panel, { bold: true }))
-  rd.lines.slice(rd.offset, rd.offset + main.rows - 2).forEach((l, i) => text(frame, main.x + 2, main.y + 2 + i, truncate(l, main.columns - 4), s(C.text, C.panel)))
+  const w = main.columns - 4
+  if (rd.md !== undefined) {
+    rd.lines = resultLines(frame, rd.md, Math.min(100, w))
+    // A wider pane lays the result out in fewer rows: keep the last ones in view.
+    rd.offset = Math.min(rd.offset, Math.max(0, rd.lines.length - 3))
+  }
+  const lines = rd.lines.map((l): Line => (typeof l === "string" ? [{ text: truncate(l, w), style: s(C.text, C.panel) }] : l))
+  drawLines(frame, { x: main.x + 2, y: main.y + 2, columns: w, rows: main.rows - 2 }, lines, rd.offset)
   text(frame, 1, foot.y, `↑↓ scroll  x mark read  esc back   ${rd.offset + 1}/${rd.lines.length}`, s(C.faint))
 }
 
@@ -669,7 +689,7 @@ function openSelected() {
   if (c.agent) {
     const a = c.agent
     const body = a.finished ? (a.result || "(finished, no text result found)") : "Still running."
-    state.reader = { title: `${a.desc} · ${a.type} · ${a.id}`, lines: wrap(body, 100), offset: 0, agent: a.id }
+    state.reader = { title: `${a.desc} · ${a.type} · ${a.id}`, lines: [], md: body, offset: 0, agent: a.id }
     if (a.finished && !a.seen) { toggleSeen(a.id); a.seen = true }
   } else if (c.item) state.reader = { title: c.item.meta ?? c.item.source, lines: wrap(c.item.text, 100), offset: 0 }
   app.redraw()

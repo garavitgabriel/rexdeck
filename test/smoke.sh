@@ -43,6 +43,20 @@ cp test/fixtures/docs/plan.md "$OUT/plan.md"
 during="(sleep 3; sed 's/^# .*/# Second version/' '$OUT/plan.md' > '$OUT/plan.tmp'; mv '$OUT/plan.tmp' '$OUT/plan.md'; sleep 2; stty cols 150 </dev/tty)" wait_s=8
 files files-reload "$OUT/plan.md" "+Quarterly plan" "+Second version"
 during="" wait_s=""
+# The readers show rendered markdown: open one with keys, then look for a table cell or heading, a code line or
+# bold text, and for no markdown markers. -t 0 writes the capture as it comes; each screen row is a line of it.
+reader() { # name, keys (a printf format), two texts that must appear, args…
+  name=$1 keys=$2 want=$3 want2=$4; shift 4
+  { sleep 6; printf "$keys"; sleep 5; } | HOME="$D/home" REXDECK_CONFIG="$D/config.json" script -q -t 0 "$OUT/$name.raw" sh -c "stty cols 160 rows 45; exec node src/cli.ts $* --smoke-$$" >/dev/null 2>&1 &
+  pid=$!; sleep 9; pkill -f -- "--smoke-$$" 2>/dev/null; kill $pid 2>/dev/null; wait $pid 2>/dev/null
+  sed -e 's/\x1b\[[0-9;?]*[a-zA-GI-Z]//g' -e 's/\x1b\[[0-9;]*H/\
+/g' "$OUT/$name.raw" | tr -d '\r' > "$OUT/$name.txt"
+  if ! grep -qF "$want" "$OUT/$name.txt" || ! grep -qF "$want2" "$OUT/$name.txt"; then echo "FAIL  $name (no \"$want\" or no \"$want2\")"; fail=1
+  elif grep -qE '\|---|```|\*\*|## ' "$OUT/$name.txt"; then echo "FAIL  $name (markdown markers on screen)"; fail=1
+  else echo "ok    $name"; fi
+}
+reader builders-reader 'je' 'hard decline │ rejected │ 0' 'const outcome = await retry(charge, { times: 1, waitMs: 2000 })' builders
+reader hub-reader '\r' 'Regions compared' 'The monthly cost is for' hub atlas
 if command -v rex >/dev/null 2>&1; then view agents "agents" agents; else echo "skip  agents (rex not installed)"; fi
 sh examples/demo.sh --stop >/dev/null
 rm -rf "$OUT"

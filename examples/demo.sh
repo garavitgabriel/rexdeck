@@ -128,6 +128,17 @@ packet: r1-01
 - Retry waits 2s instead of 5s; 5s tripped the checkout timeout in tests.
 ## Unilateral decisions
 - Only soft declines are retried; hard declines fail at once.
+## Checks
+
+| Case | Result | Retries |
+|---|---|---|
+| soft decline | approved | 1 |
+| hard decline | rejected | 0 |
+
+\`\`\`ts
+const outcome = await retry(charge, { times: 1, waitMs: 2000 })
+\`\`\`
+
 ## Open questions
 - Should a retried payment send a second receipt email?
 EOF
@@ -237,7 +248,12 @@ const sub = join(tdir, atlas.id, "subagents")
 const agents = [
   { id: "ag1running0000000001", desc: "Audit shop checkout for double charges", done: false },
   { id: "ag2reported000000002", desc: "Summarize this week's support tickets", done: true, result: "Top issues: declined cards (41), slow search (17), missing receipts (9). Draft replies are in notes/support.md." },
-  { id: "ag3unreported0000003", desc: "Compare staging database regions", done: true, result: "eu-west is 30% cheaper than us-east for staging with similar latency from the CI runners. Recommend eu-west." },
+  { id: "ag3unreported0000003", desc: "Compare staging database regions", done: true, result: [
+    "eu-west is 30% cheaper than us-east for staging with similar latency from the CI runners. Recommend eu-west.",
+    "", "## Regions compared", "", "The **monthly cost** is for one small instance with daily backups.",
+    "", "| Region | Monthly | Latency |", "|---|---|---|", "| eu-west | $84 | 38ms |", "| us-east | $120 | 35ms |",
+    "", "```sh", "createdb --region eu-west staging", "```",
+  ].join("\n") },
 ]
 const rows = transcript(atlas.id, "atlas — daily hub", [{ grow: 38000, say: "Morning tick: 2 items waiting on you, r1 packets running." }, { user: "Run today's checks." }])
 let k = 0

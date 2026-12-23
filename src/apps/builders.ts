@@ -24,7 +24,7 @@ import { moveSelf } from "../place.ts"
 import { readFileSync, readdirSync, statSync, existsSync, realpathSync, mkdirSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join, basename, resolve, dirname } from "node:path"
-import { matchesShortcut, runApp, split, text, paint, truncate, type Frame } from "tui"
+import { createMarkdown, drawLines, matchesShortcut, runApp, split, text, paint, truncate, type Frame, type Line, type StyleInput } from "tui"
 
 // tui reads a plain number as a 256-palette index; truecolor must be "#rrggbb".
 const hex = (n?: number) => (n === undefined ? undefined : (`#${n.toString(16).padStart(6, "0")}` as `#${string}`))
@@ -549,13 +549,12 @@ function view(frame: Frame) {
   if (reader) {
     paint(frame, main, s(C.text, C.panel))
     text(frame, main.x + 2, main.y, reader.title, s(C.accent, C.panel, { bold: true }))
-    reader.lines.slice(reader.offset, reader.offset + main.rows - 2).forEach((l, i) => {
-      const y = main.y + 2 + i
-      if (l.kind === "rule") return void text(frame, main.x + 2, y, "─".repeat(Math.max(0, main.columns - 4)), s(C.rule, C.panel))
-      const col = l.kind === "h" ? (/QUESTION/.test(l.t) ? 0xffb224 : /DECISION/.test(l.t) ? 0xffcf70 : C.accent) : l.kind === "meta" ? C.sub : C.text
-      text(frame, main.x + 2, y, truncate(l.t, main.columns - 4), s(col, C.panel, { bold: l.kind === "h" }))
-    })
-    const toggle = reader.raw ? (reader.mode === "overview" ? "r = raw file  " : "r = overview  ") : ""
+    const w = main.columns - 4
+    reader.lines = reader.mode === "overview" ? reader.overview!.map((l) => readerLine(frame, l, w)) : rawLines(frame, reader.meta, reader.body, w)
+    // A wider pane lays the file out in fewer rows: keep the last ones in view.
+    reader.offset = Math.min(reader.offset, Math.max(0, reader.lines.length - 5))
+    drawLines(frame, { x: main.x + 2, y: main.y + 2, columns: w, rows: main.rows - 2 }, reader.lines, reader.offset)
+    const toggle = reader.overview ? (reader.mode === "overview" ? "r = raw file  " : "r = overview  ") : ""
     text(frame, 1, foot.y, `↑↓ / space scroll  ${toggle}esc back   ${reader.offset + 1}/${reader.lines.length}`, s(C.faint))
     return
   }
@@ -775,7 +774,8 @@ async function act(kind: "jump" | "pr" | "ret") {
 function flash(m: string) { state.flash = m; app.redraw() }
 
 // In-board reader for packet and return files (esc closes).
-let reader: null | { title: string; lines: RLine[]; offset: number; mode?: "overview" | "raw"; raw?: RLine[]; overview?: RLine[] } = null
+// `lines` is what the last draw laid out: the overview, or the file (its frontmatter line, then its markdown).
+let reader: null | { title: string; meta?: string; body: string; overview?: RLine[]; mode: "overview" | "raw"; lines: Line[]; offset: number } = null
 type RLine = { t: string; kind: "h" | "meta" | "bullet" | "text" | "blank" | "rule" }
 function wrapWords(t: string, w: number, indent = ""): string[] {
   const out: string[] = []
@@ -787,6 +787,35 @@ function wrapWords(t: string, w: number, indent = ""): string[] {
   return out.length ? out : [""]
 }
 const readerWidth = () => Math.max(40, Math.min(110, (process.stdout.columns ?? 100) - 6))
+
+/** A style on the reader's panel: the board's own text and panel colors where `i` names none. */
+const onPanel = (frame: Frame, i: StyleInput = {}) => frame.styles.style({ ...i, fg: i.fg ?? hex(C.text), bg: i.bg ?? hex(C.panel) })
+const headColor = (t: string) => (/QUESTION/.test(t) ? 0xffb224 : /DECISION/.test(t) ? 0xffcf70 : C.accent)
+
+/** One overview or frontmatter row, cut at `w` columns. */
+function readerLine(frame: Frame, l: RLine, w: number): Line {
+  if (l.kind === "rule") return [{ text: "─".repeat(Math.max(0, w)), style: onPanel(frame, { fg: hex(C.rule) }) }]
+  const col = l.kind === "h" ? headColor(l.t) : l.kind === "meta" ? C.sub : C.text
+  return [{ text: truncate(l.t, w), style: onPanel(frame, { fg: hex(col), bold: l.kind === "h" }) }]
+}
+
+let md: undefined | ReturnType<typeof createMarkdown>
+/** A file as the raw reader shows it: the frontmatter line and a rule, then the body as rendered markdown. */
+function rawLines(frame: Frame, meta: string | undefined, body: string, w: number): Line[] {
+  const W = Math.min(readerWidth(), w)
+  const head: RLine[] = meta === undefined ? [] : [...wrapWords(meta, W).map((t) => ({ t, kind: "meta" as const })), { t: "", kind: "rule" }, { t: "", kind: "blank" }]
+  const heading = { fg: hex(C.accent), bold: true }
+  // tui writes plain text as style 0, the terminal's own colors, which would punch holes in the panel: 0 stays 0
+  // while it lays out (it tells quotes by it) and gets the panel's colors here.
+  md ??= createMarkdown({ ...frame.styles, style: (i) => frame.styles.style(i) && onPanel(frame, i) },
+    { ...frame.theme, heading, primary: heading, code: { fg: hex(0xffcf70) }, link: { fg: hex(C.accent), underline: true }, muted: { fg: hex(C.sub) } })
+  const headId = onPanel(frame, heading)
+  return [...head.map((l) => readerLine(frame, l, w)), ...md.lines(body, W).map((line) => {
+    // Headings keep their colors by meaning: questions and decisions stand out.
+    const h = line.length > 0 && line.every((x) => x.style === headId) ? headColor(line.map((x) => x.text).join("").toUpperCase()) : C.accent
+    return line.map((x) => (x.style && h === C.accent ? x : { text: x.text, style: onPanel(frame, h === C.accent ? {} : { fg: hex(h), bold: true }) }))
+  })]
+}
 
 /** p: a packet overview built from the packet's own sections (no AI). Falls back to the raw reader when the sections are missing. */
 function openPacket(file: string) {
@@ -813,33 +842,21 @@ function openPacket(file: string) {
   if (done.length) { head("HOW IT'S CHECKED"); bullets(done) }
   lines.push({ t: "", kind: "blank" })
   lines.push({ t: "r = raw file", kind: "meta" })
-  const r = reader!
-  reader = { title: basename(file), lines, offset: 0, mode: "overview", overview: lines, raw: r.lines }
+  reader = { ...reader!, overview: lines, mode: "overview" }
   app.redraw()
 }
 
 function openReader(file: string) {
-  const W = readerWidth()
   const raw = readFileSync(file, "utf8")
   const fm = raw.match(/^---\n([\s\S]*?)\n---\n?/)
-  const lines: RLine[] = []
+  let meta: string | undefined
   if (fm) {
     // Frontmatter: only the fields a chief needs, on two compact lines.
     const get = (k: string) => fm[1]!.match(new RegExp(`^${k}:\\s*(.*)$`, "m"))?.[1]?.trim() ?? ""
-    const meta = [["packet", get("packet")], ["branch", get("branch")], ["returned", get("returned_at")], ["commits", get("commits").replace(/[[\]]/g, "")], ["launch", get("launch") ? "yes" : ""]]
-      .filter(([, v]) => v).map(([k, v]) => `${k} ${v}`)
-    for (const l of wrapWords(meta.join("   ·   "), W)) lines.push({ t: l, kind: "meta" })
-    lines.push({ t: "", kind: "rule" })
+    meta = [["packet", get("packet")], ["branch", get("branch")], ["returned", get("returned_at")], ["commits", get("commits").replace(/[[\]]/g, "")], ["launch", get("launch") ? "yes" : ""]]
+      .filter(([, v]) => v).map(([k, v]) => `${k} ${v}`).join("   ·   ")
   }
-  for (const l0 of raw.slice(fm?.[0].length ?? 0).split("\n")) {
-    const l = l0.replace(/\*\*/g, "").replace(/`/g, "")
-    if (/^#{1,4}\s/.test(l)) { if (lines.length && lines.at(-1)!.kind !== "blank") lines.push({ t: "", kind: "blank" }); lines.push({ t: l.replace(/^#+\s*/, "").toUpperCase(), kind: "h" }); continue }
-    if (!l.trim()) { if (lines.at(-1)?.kind !== "blank") lines.push({ t: "", kind: "blank" }); continue }
-    const b = l.match(/^(\s*)([-*]|\d+\.)\s+(.*)$/)
-    if (b) { wrapWords(b[3]!, W - 4 - b[1]!.length, "    ").forEach((x, k) => lines.push({ t: (k ? b[1] : b[1] + "  • ") + x, kind: "bullet" })); continue }
-    for (const x of wrapWords(l.trim(), W)) lines.push({ t: x, kind: "text" })
-  }
-  reader = { title: basename(file), lines, offset: 0 }
+  reader = { title: basename(file), meta, body: raw.slice(fm?.[0].length ?? 0), mode: "raw", lines: [], offset: 0 }
   app.redraw()
 }
 
@@ -942,7 +959,7 @@ const app = runApp({
     if (reader) {
       const r = reader
       if (matchesShortcut(key, "escape") || key.text === "q" || key.text === "p" || key.text === "e") reader = null
-      else if (key.text === "r" && r.raw && r.overview) { r.mode = r.mode === "overview" ? "raw" : "overview"; r.lines = r.mode === "raw" ? r.raw : r.overview; r.offset = 0 }
+      else if (key.text === "r" && r.overview) { r.mode = r.mode === "overview" ? "raw" : "overview"; r.offset = 0 }
       else if (matchesShortcut(key, "down") || key.text === "j" || (key.name === "mouse" && key.mouse?.action === "scroll-down")) r.offset = Math.min(Math.max(0, r.lines.length - 5), r.offset + (key.name === "mouse" ? 3 : 1))
       else if (matchesShortcut(key, "up") || key.text === "k" || (key.name === "mouse" && key.mouse?.action === "scroll-up")) r.offset = Math.max(0, r.offset - (key.name === "mouse" ? 3 : 1))
       else if (key.text === " ") r.offset = Math.min(Math.max(0, r.lines.length - 5), r.offset + 20)
