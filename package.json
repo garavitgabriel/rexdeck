@@ -18,6 +18,11 @@
     "examples",
     "templates",
     "config.schema.json",
+    "docs/files.md",
+    "webpane/RexdeckWebPane.swift",
+    "webpane/build.sh",
+    "webpane/README.md",
+    "CHANGELOG.md",
     "README.md",
     "LICENSE"
   ],
