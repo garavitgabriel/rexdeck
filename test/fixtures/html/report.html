@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Checkout latency: week 32</title>
+  <link rel="stylesheet" href="https://example.com/report.css">
+  <style>
+    /* STYLE-MARKER */
+    body > main { font: 16px/1.5 system-ui; color: #222 }
+    td::before { content: "<td>" }
+  </style>
+  <script>
+    // SCRIPT-MARKER
+    if (1 < 2 && window.top) document.write("<p>from a script</p>" + "</div>")
+  </script>
+</head>
+<body>
+<header><nav><a href="#summary">Summary</a> <a href="#numbers">Numbers</a></nav></header>
+<main>
+  <!-- COMMENT-MARKER: written by the report job -->
+  <h2 id="summary">Summary</h2>
+  <p>
+    The p95 of <code>POST /checkout</code> fell from <strong>840&nbsp;ms</strong> to
+    <strong>310&nbsp;ms</strong> after the <em>cart &amp; pricing</em> calls were merged.
+    The change is in <a href="https://example.com/pulls/118?tab=files&amp;w=1">pull request 118</a>.
+  </p>
+  <svg width="120" height="20"><title>SVG-MARKER</title><path d="M0 10 L120 4"/></svg>
+  <h3>What changed</h3>
+  <ul>
+    <li>One pricing call per cart
+      <ol>
+        <li>Prices are read in a batch</li>
+        <li>Discounts are applied <b>once</b></li>
+      </ol>
+    </li>
+    <li>The tax lookup is cached for 10&nbsp;minutes</li>
+    <li>Retries &mdash; <del>five</del> two at most</li>
+  </ul>
+  <h2 id="numbers">Numbers</h2>
+  <table>
+    <thead>
+      <tr><th>Step</th><th>Before</th><th>After</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>Load cart</td><td>120 ms</td><td>95 ms</td></tr>
+      <tr><td>Price &amp; discount</td><td>510 ms</td><td>140 ms</td></tr>
+      <tr><td>Tax<br>(cached | live)</td><td>210 ms</td><td>75 ms</td></tr>
+    </tbody>
+  </table>
+  <h3>How it was measured</h3>
+  <pre><code class="language-sh">for run in 1 2 3; do
+  k6 run --vus 50 checkout.js
+
+  sleep 30
+done</code></pre>
+  <blockquote><p>Numbers are from staging.</p><p>Production follows on Monday.</p></blockquote>
+  <details>
+    <summary>Raw data</summary>
+    <p>Three runs of 10 minutes, 50 users each.</p>
+  </details>
+  <hr>
+  <p><img src="chart.png" alt="p95 by day"> <button type="button">Download CSV</button></p>
+</main>
+<footer>Made by the report job &copy; 2026</footer>
+</body>
+</html>
