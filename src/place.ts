@@ -65,7 +65,10 @@ function show(target: string, from: string) {
 export function moveSelf(view: string, args: string[], exit: () => void): string {
   const cur = placeOf(view)
   const next: Place = { open: CYCLE[(CYCLE.indexOf(cur.open) + 1) % CYCLE.length]!, size: cur.size }
-  const from = process.env.REXDECK_FROM && blockExists(process.env.REXDECK_FROM) ? process.env.REXDECK_FROM : process.env.REX_BLOCK
+  // The pane it goes round: the one it was opened from; when that is gone or was never said, another pane of its own tab.
+  // Round itself it would only ever land beside the copy that is closing, and a step into a tab would have no way back.
+  const me = process.env.REX_BLOCK
+  const from = process.env.REXDECK_FROM && blockExists(process.env.REXDECK_FROM) ? process.env.REXDECK_FROM : (me && neighbour(me)) || me
   if (!from) return "not running inside Rex"
   let landed = ""
   try { landed = openView(view, from, args, next) } catch (e) { return `couldn't move: ${(e as Error).message.split("\n")[0]}` }
@@ -81,6 +84,23 @@ export function paneCwd(block: string): string {
     const p = JSON.parse(execFileSync(REX, ["block", "call", "-b", block, "process"], { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] }))
     return p.foreground?.cwd ?? p.child?.cwd ?? ""
   } catch { return "" }
+}
+
+/** The pane on the other side of `block`'s own split (the first pane there, when that side is split again); "" when it is alone. */
+function neighbour(block: string): string {
+  try {
+    const view = JSON.parse(execFileSync(REX, ["window", "ls", "-s", block, "--json"], { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] }))
+    const first = (n: any): string => n?.block_id ?? (n?.split ? first(n.split.before) || first(n.split.after) : "")
+    const find = (n: any): string | undefined => {
+      const sp = n?.split
+      if (!sp) return undefined
+      if (sp.before?.block_id === block) return first(sp.after)
+      if (sp.after?.block_id === block) return first(sp.before)
+      return find(sp.before) ?? find(sp.after)
+    }
+    for (const w of view.windows ?? []) for (const l of w.layers ?? []) { const got = find(l.layout); if (got !== undefined) return got }
+  } catch {}
+  return ""
 }
 
 function blockExists(id: string) {
