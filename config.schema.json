@@ -94,7 +94,7 @@
           "items": {
             "type": "string"
           },
-          "description": "Folders shown when no PATH is given; empty means the working directory of the pane the key was pressed in."
+          "description": "Folders shown when no PATH is given; empty means the project (the nearest folder up that holds .git) of the pane the key was pressed in, opened down to that pane's folder."
         },
         "ignore": {
           "type": "array",
@@ -102,6 +102,12 @@
             "type": "string"
           },
           "description": "File and folder names to leave out of the tree and the newest-files list, besides dotfiles and node_modules."
+        },
+        "narrow": {
+          "type": "number",
+          "minimum": 0,
+          "default": 90,
+          "description": "Under this many columns the list and the page show one at a time, and w swaps them (default 90). 0 always shows both."
         },
         "editor": {
           "type": "string",

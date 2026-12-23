@@ -268,6 +268,11 @@ const checks = {
     need(got.length === all.length, `${got.length} lines copied, ${all.length} on the page`)
     all.forEach((l, i) => need(l.trim() === got[i]?.trim(), `line ${i + 1}: "${got[i]}" for "${l}"`))
   },
+  /** The list on the left as it is drawn, or the whole screen between header and footer where only one side shows. */
+  tree(file) { const rows = lines(file).slice(2, -1), x = divider(rows); console.log(rows.map((l) => (x < 0 ? l : l.slice(0, x)).trimEnd()).filter(Boolean).join("\n")) },
+  /** The row the list's cursor is on, by its background while the list has the focus. */
+  cursor(file) { for (const r of replay(file)) { const on = r.filter((c) => c.s.includes("48;2;28;38;51")); if (on.length) console.log(on.map((c) => c.c).join("").trim()) } },
+  footer(file) { console.log(lines(file).at(-1).trim()) },
 }
 /** The rows of the screen with cells in reverse video: 7 in their style, where it isn't a part of a colour. */
 function reversed(file) {
@@ -484,6 +489,101 @@ onscreen "$OUT/own.2.all" "editing sample.py" && cmp -s "$OUT/editor.log" "$OUT/
 printf 'caf\351\n' > "$OUT/edit/latin.txt"
 EDITOR="$OUT/my editor"; export EDITOR; page refused 100 30 "$OUT/edit/latin.txt" e; unset EDITOR
 onscreen "$OUT/refused.1.all" "This file isn't UTF-8, so saving it here would damage it." && cmp -s "$OUT/editor.log" "$OUT/editor.1"; is files-edit-refused $?
+# Browsing a project: the view started in one of its folders, without a path. Its home folder is $W/home, so - has a place to stop.
+mkdir -p "$OUT/w/home/code/shop/docs/api" "$OUT/w/home/code/shop/src/lib" "$OUT/w/home/code/other"; W=$(cd "$OUT/w" && pwd -P); SHOP="$W/home/code/shop"; REPO=$PWD
+git init -q "$SHOP"; echo '{}' > "$OUT/walk.json"
+printf '# Shop\n\nThe front page.\n' > "$SHOP/README.md"; printf '# Guide\n\nWhere to start.\n' > "$SHOP/docs/guide.md"
+printf '# Orders\n\nHow an order is placed.\n' > "$SHOP/docs/api/orders.md"; printf '# Returns\n\nHow a parcel comes back.\n' > "$SHOP/docs/api/returns.md"
+echo 'export const cart = []' > "$SHOP/src/cart.ts"; echo 'export const cents = 100' > "$SHOP/src/lib/money.ts"; printf '# Notes\n\nBeside the project.\n' > "$W/home/code/notes.md"
+walk() { # name, columns, folder, keys of step 1… As page(). The step "curl" asks for the address opened last: its status goes to <name>.status, a line each time
+  name=$1 cols=$2 dir=$3; shift 3; : > "$OUT/$name.at"; : > "$OUT/rex.log"
+  { sleep 4; for k in "$@" q; do wc -c < "$OUT/$name.raw" >> "$OUT/$name.at"
+      if [ "$k" = curl ]; then url=$(grep -o 'http://[^|]*' "$OUT/rex.log" | tail -n 1); echo "$(curl -s -m 5 -o "$OUT/$name.html" -w '%{http_code}' "$url") $url" >> "$OUT/$name.status"; else printf "$k"; fi; sleep 2; done; } |
+    (cd "$dir" && exec env -u REXDECK_FROM PATH="$OUT/bin:$PATH" HOME="$W/home" REXDECK_CONFIG="$OUT/walk.json" REX_BIN="$OUT/rex" COLORTERM=truecolor script -q -t 0 "$OUT/$name.raw" sh -c "stty cols $cols rows 30; exec node '$REPO/src/cli.ts' files --smoke-$$") >/dev/null 2>&1 &
+  pid=$!; sleep $(($# * 2 + 7)); pkill -f -- "--smoke-$$" 2>/dev/null; kill $pid 2>/dev/null; wait $pid 2>/dev/null
+  n=0; for to in $(cat "$OUT/$name.at"); do head -c "$to" "$OUT/$name.raw" > "$OUT/$name.$n.all"; n=$((n + 1)); done
+}
+shows() { node "$OUT/page.mjs" "$2" "$OUT/$3" > "$OUT/shows.got" 2>&1; cat > "$OUT/shows.want"; cmp -s "$OUT/shows.got" "$OUT/shows.want"; is "$1" $? "$(cat "$OUT/shows.got")"; } # name, a part of page.mjs, capture; what it must print is the input
+footer() { node "$OUT/page.mjs" footer "$OUT/$1"; }
+walk walk140 140 "$SHOP/docs/api" '\033[B' '\r' JJ - . '\033[1;2B' '\055----' '~' z Z
+shows files-project-tree tree walk140.0.all <<'END'
+ ▾ shop
+   ▾ docs
+     ▾ api
+         orders.md
+         returns.md
+       guide.md
+   ▸ src
+     README.md
+END
+echo "▾ api" | shows files-project-cursor cursor walk140.0.all
+onscreen "$OUT/walk140.1.all" "How an order is placed." && footer walk140.1.all | grep -q '^↑↓ move · ⏎ open' && [ "$(node "$OUT/page.mjs" cursor "$OUT/walk140.1.all")" = "● orders.md" ]; is files-arrow-shows $? "$(footer walk140.1.all)"
+footer walk140.2.all | grep -q '^↑↓ scroll'; is files-enter-reader $? "$(footer walk140.2.all)"
+onscreen "$OUT/walk140.3.all" "Where to start." && footer walk140.3.all | grep -q '^↑↓ scroll.* 3 of 4 · guide.md$'; is files-next-file $? "$(footer walk140.3.all)"
+shows files-folder-above tree walk140.4.all <<'END'
+ ▾ code
+   ▸ other
+   ▾ shop
+     ▾ docs
+       ▾ api
+           orders.md
+           returns.md
+       ● guide.md
+     ▸ src
+       README.md
+     notes.md
+END
+echo "▾ shop" | shows files-folder-above-cursor cursor walk140.4.all
+onscreen "$OUT/walk140.4.all" "FILES  ~/code › shop/docs/guide.md"; is files-header-root $?
+shows files-folder-back-in tree walk140.5.all <<'END'
+ ▾ shop
+   ▾ docs
+     ▾ api
+         orders.md
+         returns.md
+     ● guide.md
+   ▸ src
+     README.md
+END
+footer walk140.6.all | grep -q ' 1 of 4 · orders.md$'; is files-shift-down $? "$(footer walk140.6.all)"
+onscreen "$OUT/walk140.7.all" "the tree doesn't go higher than $W" && node "$OUT/page.mjs" tree "$OUT/walk140.7.all" | head -n 1 | grep -qx ' ▾ w'; is files-folder-above-ends $? "$(footer walk140.7.all)"
+node "$OUT/page.mjs" tree "$OUT/walk140.8.all" | head -n 1 | grep -qx ' ▾ home'; is files-home $?
+echo " ▸ home" | shows files-close-all tree walk140.9.all
+node "$OUT/page.mjs" cursor "$OUT/walk140.10.all" | grep -qx '● orders.md'; is files-open-chain $?
+# Where only one side shows: moving opens nothing, and the footer starts with what w brings.
+walk walk80 80 "$SHOP/docs/api" '\033[B' '\r' w
+footer walk80.1.all | grep -q '^w page · ' && onscreen "$OUT/walk80.1.all" "FILES  1/2 ~/code/shop" && ! onscreen "$OUT/walk80.1.all" "How an order"; is files-narrow-list $? "$(footer walk80.1.all)"
+footer walk80.2.all | grep -q '^w files · ' && onscreen "$OUT/walk80.2.all" "FILES  2/2 " && onscreen "$OUT/walk80.2.all" "How an order"; is files-narrow-page $? "$(footer walk80.2.all)"
+footer walk80.3.all | grep -q '^w page · '; is files-narrow-back $? "$(footer walk80.3.all)"
+# Two steps down at once read only the file they end on. The preview then follows the tree up, to a file beside the project.
+walk preview-root 140 "$SHOP/docs/api" '\033[B\033[B' o curl - '/notes\r' o curl e 'word ' '\033[ZxK' d
+onscreen "$OUT/preview-root.1.all" "How a parcel comes back." && ! grep -qF "How an order" "$OUT/preview-root.1.all"; is files-arrow-rests $?
+onscreen "$OUT/preview-root.4.all" "preview restarted"; is files-preview-restarts $? "$(footer preview-root.4.all)"
+[ "$(sed 's,^\([0-9]*\) .*/,\1 ,' "$OUT/preview-root.status" | tr '\n' ' ')" = "200 returns.md 200 notes.md " ] && grep -qF "Beside the project." "$OUT/preview-root.html"; is files-preview-follows $? "$(cat "$OUT/preview-root.status")"
+[ "$(sed 's,^[0-9]* http://\([^/]*/[^/]*\)/.*,\1,' "$OUT/preview-root.status" | sort -u | wc -l | tr -d ' ')" = 2 ]; is files-preview-new-address $? "$(cat "$OUT/preview-root.status")"
+onscreen "$OUT/preview-root.10.all" "$asks" && onscreen "$OUT/preview-root.11.all" "The front page." && grep -qx '# Notes' "$W/home/code/notes.md"; is files-next-asks $? "$(footer preview-root.10.all)"
+# From a worktree (.git is a file there) in a hidden folder, with both sides at 60 columns (files.narrow 0): b comes back to
+# the file that was read, not to the ones passed over; - keeps the hidden folder in the tree, and its files are served.
+X="$SHOP/.claude/worktrees/x"; mkdir -p "$X/notes"; echo "gitdir: elsewhere" > "$X/.git"; for f in a b c; do echo "This is $f." > "$X/notes/$f.md"; done
+echo '{ "files": { "narrow": 0 } }' > "$OUT/walk.json"
+walk hidden60 60 "$X/notes" '\033[B\r' '\033' '\033[B' '\033[B' b '\055--' o curl
+[ "$(node "$OUT/page.mjs" tree "$OUT/hidden60.0.all" | head -n 2 | tr -d '\n')" = " ▾ x   ▾ notes" ] && onscreen "$OUT/hidden60.1.all" "│  This is a."; is files-worktree-root $?
+onscreen "$OUT/hidden60.4.all" "This is c." && onscreen "$OUT/hidden60.5.all" "This is a."; is files-back-skips-passed $?
+shows files-hidden-folder-stays tree hidden60.6.all <<'END'
+ ▾ shop
+   ▾ .claude
+     ▾ worktrees
+       ▾ x
+         ▾ notes
+           ● a.md
+             b.md
+             c.md
+   ▸ docs
+   ▸ src
+     README.md
+END
+echo "▾ .claude" | shows files-hidden-folder-cursor cursor hidden60.6.all
+grep -q '^200 .*/a.md$' "$OUT/hidden60.status"; is files-hidden-folder-served $? "$(cat "$OUT/hidden60.status")"
 if command -v rex >/dev/null 2>&1; then view agents "agents" agents; else echo "skip  agents (rex not installed)"; fi
 sh examples/demo.sh --stop >/dev/null
 rm -rf "$OUT"

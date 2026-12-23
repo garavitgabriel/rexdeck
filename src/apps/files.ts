@@ -3,10 +3,13 @@
 //   rexdeck files [--recent] [PATH]
 //
 // PATH is a folder (its tree) or a file (that file open, with the tree of its folder). Without PATH:
-// the folders in config.json → files.roots, else the working directory of the pane the ctrl+b key was
-// pressed in (REXDECK_FROM), else this process's own. It writes to a file only when you edit it here and save.
+// the folders in config.json → files.roots, else the project (the nearest folder up that holds .git) of the pane the
+// ctrl+b key was pressed in (REXDECK_FROM), or of this process, opened down to the folder that pane is in.
+// It writes to a file only when you edit it here and save.
 //
-// Left: the tree. A folder is read when it is expanded, and again when its contents change. t (or --recent)
+// Left: the tree. A folder is read when it is expanded, and again when its contents change. The file the cursor rests on
+// shows on the right; J and K go to the next and previous one from there. - starts the tree a folder higher, . at the
+// folder under the cursor, ~ at home; z closes every folder and Z opens the way to the open file. t (or --recent)
 // shows the newest markdown and HTML files under the same folders instead, read again every 10 seconds.
 // Right: the open file. Markdown is rendered; HTML is shown as text; code gets colours and line numbers; other
 // text is shown as it is. o opens a markdown or HTML file as a page in the browser (src/preview.ts serves it, from the
@@ -46,7 +49,8 @@ const OWN = new Map(Object.entries(CFG.commands ?? {}).filter(([k, c]) => [...k]
 const labelOf = (k: string, c: FileCommand) => String(c.label ?? k)
 const CFG_EDITOR = String(CFG.editor ?? "").trim()
 const MAX = 2 * 1024 * 1024
-const NARROW = 90 // columns under which one pane shows at a time
+const NARROW = Number(CFG.narrow) // columns under which one pane shows at a time
+const REST = 120 // ms the cursor rests on a file before it is shown, so holding ↓ doesn't read every file on the way
 const FRONT = 6 // frontmatter lines shown above a page
 const RECENT_EVERY = 10_000
 const HIDE = new Set(["node_modules", ".git", ...CFG.ignore])
@@ -58,6 +62,9 @@ const CODE_NAMES = new Set(["Dockerfile", "Makefile", "Justfile", "Gemfile", "Ra
 
 const stat = (p: string) => { try { return statSync(p) } catch { return undefined } }
 const isDir = (p: string) => !!stat(p)?.isDirectory()
+/** A name the tree leaves out. */
+const hidden = (name: string) => name.startsWith(".") || HIDE.has(name)
+const isUnder = (p: string, dir: string) => p.startsWith(dir.endsWith(sep) ? dir : dir + sep)
 const tilde = (p: string) => (p === HOME ? "~" : p.startsWith(HOME + sep) ? "~" + p.slice(HOME.length) : p)
 const clamp = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, n))
 
@@ -65,7 +72,10 @@ const clamp = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, n
 const PATH = argv().find((a, i, all) => !a.startsWith("--") && all[i - 1] !== "--open")
 const TARGET = PATH ? expand(PATH) : ""
 const FROM_CONFIG = !TARGET && CFG.roots.length > 0
-const ROOTS: string[] = TARGET ? [isDir(TARGET) ? TARGET : dirname(TARGET)] : FROM_CONFIG ? [...new Set(CFG.roots)] : [startFolder()]
+/** The pane's folder, when neither PATH nor the config says what to show. */
+const START = TARGET || FROM_CONFIG ? "" : startFolder()
+/** What the tree starts at. - ~ and . put another folder in here (setRoot). */
+const ROOTS: string[] = TARGET ? [isDir(TARGET) ? TARGET : dirname(TARGET)] : FROM_CONFIG ? [...new Set(CFG.roots)] : [projectOf(START)]
 if (TARGET && !isDir(ROOTS[0]!)) { console.error(`rexdeck files: no such file or folder: ${TARGET}`); process.exit(2) }
 
 function startFolder(): string {
@@ -73,14 +83,26 @@ function startFolder(): string {
   return cwd && isDir(cwd) ? cwd : process.cwd()
 }
 
+/** The project a folder is in: the nearest one, itself or above it, that holds .git (in a worktree that is a file). The
+ *  folder itself when there is none, or when the way down to it goes through a folder the tree leaves out. */
+function projectOf(dir: string): string {
+  for (let at = dir; ; at = dirname(at)) {
+    if (stat(join(at, ".git"))) return relative(at, dir).split(sep).some(hidden) ? dir : at
+    if (at === dirname(at)) return dir
+  }
+}
+
 // ── tree ─────────────────────────────────────────────────────────────────────────────────
 type Row = { key: string; path: string; name: string; depth: number; dir: boolean; open: boolean; note: string }
 type Listing = { at: number; entries: { name: string; dir: boolean }[]; err: string }
 const listings = new Map<string, Listing>()
 const expanded = new Set<string>()
+/** Folders with a hidden name that the tree started at before it went up from there: they stay in it, as the way back. */
+const came = new Set<string>()
 const byName = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" })
 // The same folder can sit under two roots, so a row is known by its root and its path.
 const keyOf = (root: number, path: string) => `${root}\0${path}`
+const splitKey = (key: string) => { const at = key.indexOf("\0"); return { root: Number(key.slice(0, at)), path: key.slice(at + 1) } }
 
 /** Read a folder, unless nothing was added or removed since the last read. */
 function list(dir: string) {
@@ -88,7 +110,7 @@ function list(dir: string) {
   if (listings.get(dir)?.at === at) return
   try {
     const entries = readdirSync(dir, { withFileTypes: true })
-      .filter((e) => !e.name.startsWith(".") && !HIDE.has(e.name))
+      .filter((e) => !hidden(e.name) || came.has(join(dir, e.name)))
       .map((e) => ({ name: e.name, dir: e.isDirectory() || (e.isSymbolicLink() && isDir(join(dir, e.name))) }))
       .sort((a, b) => Number(b.dir) - Number(a.dir) || byName.compare(a.name, b.name))
     listings.set(dir, { at, entries, err: "" })
@@ -140,18 +162,67 @@ function showRecent(on: boolean) {
   else if (newest.files.some((f) => f.path === open)) state.cur = open
 }
 
-/** Expand the folders above a file and put the cursor on it. */
-function reveal(file: string) {
-  const root = ROOTS.findIndex((r) => file.startsWith(r.endsWith(sep) ? r : r + sep))
-  if (root < 0) return
-  let dir = ROOTS[root]!
-  for (const part of ["", ...relative(dir, dirname(file)).split(sep)]) {
-    dir = join(dir, part)
-    expanded.add(keyOf(root, dir))
-    list(dir)
+/** Expand the folders from a root down to `dir`, which is in it, and `dir` too. */
+function openTo(root: number, dir: string) {
+  let at = ROOTS[root]!
+  for (const part of ["", ...relative(at, dir).split(sep)]) {
+    at = join(at, part)
+    expanded.add(keyOf(root, at))
+    list(at)
   }
+}
+
+/** Expand the folders above a file and put the cursor on it; false when it isn't in this tree. */
+function reveal(file: string): boolean {
+  const root = ROOTS.findIndex((r) => isUnder(file, r))
+  if (root < 0) return false
+  openTo(root, dirname(file))
   state.cur = keyOf(root, file)
-  state.follow = true
+  return state.follow = true
+}
+
+/** Start the tree at `to` alone, with the cursor on `on`. What was open stays open. */
+function setRoot(to: string, on = to) {
+  const open = [...expanded].map((k) => splitKey(k).path)
+  ROOTS.splice(0, ROOTS.length, to)
+  expanded.clear()
+  for (const path of [...open, to]) expanded.add(keyOf(0, path))
+  list(to)
+  Object.assign(state, { cur: keyOf(0, on), follow: true })
+  if (server) void previewServer()
+}
+
+/** -: start the tree one folder higher, as far as the one the home folder is in. */
+function goUp(root: string) {
+  const up = dirname(root)
+  if (up === root || root === dirname(HOME)) return flash(`the tree doesn't go higher than ${root}`)
+  if (hidden(basename(root))) { came.add(root); listings.delete(up) }
+  setRoot(up, root)
+}
+
+/** ~: start the tree at the home folder. As after enough -, the cursor is on the folder you came from. */
+function goHome(root: string) {
+  const inside = isUnder(root, HOME) && !relative(HOME, root).split(sep).some(hidden)
+  setRoot(HOME, inside ? root : HOME)
+  if (inside) openTo(0, dirname(root))
+}
+
+/** The keys for what the tree starts at and how much of it is open. They show the tree, also from the newest files. */
+function treeKey(ch: string) {
+  if (state.recent) showRecent(false)
+  const r = selected(), at = r ? splitKey(r.key).root : 0, root = ROOTS[at]!
+  Object.assign(state, { focus: "tree", filter: "", follow: true })
+  if (ch === "-") goUp(root)
+  else if (ch === "~") goHome(root)
+  else if (ch === ".") {
+    if (!r?.dir) flash("put the cursor on a folder: . starts the tree there")
+    else if (ROOTS.length === 1 && r.path === root) flash("the tree starts here already")
+    else setRoot(r.path)
+  } else if (ch === "z") {
+    expanded.clear()
+    state.cur = keyOf(at, root)
+  } else if (!state.doc) flash("no file is open")
+  else if (!reveal(state.doc.path)) flash(`${basename(state.doc.path)} isn't in this tree`)
 }
 
 // ── the open file ────────────────────────────────────────────────────────────────────────
@@ -169,6 +240,8 @@ type Doc = {
   jump: number; step: number
   /** The line last jumped to, marked in the margin until you scroll; -1 for none. */
   mark: number
+  /** Shown because the list's cursor rested on it, and not looked at in the reader since: ⌫ doesn't come back to it. */
+  passed?: boolean
   /** Why the file isn't shown, in one line. */
   say: string
 }
@@ -177,7 +250,7 @@ type Doc = {
 function openFile(path: string, remember = true): Doc {
   const was = state.doc
   if (was?.path === path) return was
-  if (was && remember) state.back = [...state.back.slice(-99), { path: was.path, raw: was.raw, offset: was.offset }]
+  if (was && remember && !was.passed) state.back = [...state.back.slice(-99), { path: was.path, raw: was.raw, offset: was.offset }]
   const ext = extname(path).toLowerCase()
   const kind = MARKDOWN.has(ext) ? "markdown" : HTML.has(ext) ? "html" : CODE.has(ext) || CODE_NAMES.has(basename(path)) ? "code" : "text"
   const d: Doc = { path, kind, raw: false, offset: 0, sig: "", version: 0, at: 0, seen: false, source: "", front: [], body: "", count: 0, skip: 0, jump: -1, step: 0, mark: -1, say: "" }
@@ -193,6 +266,46 @@ function goBack() {
     Object.assign(openFile(was.path, false), { raw: was.raw, offset: was.offset })
     showOpen()
   })
+}
+
+let resting: NodeJS.Timeout | undefined
+/** The list's cursor moved: show the file it is on, once it rests there. */
+function rest() {
+  clearTimeout(resting)
+  resting = setTimeout(() => { showRested(); app.redraw() }, REST)
+}
+/** Show it now. The focus stays in the list. Not where only one of the two shows, and never in place of the editor. */
+function showRested() {
+  if (!resting) return
+  clearTimeout(resting)
+  resting = undefined
+  const r = selected(), last = state.back.at(-1)
+  if (!r || r.dir || r.path === state.doc?.path || state.focus !== "tree" || state.narrow || state.edit) return
+  if (state.doc?.passed && last?.path === r.path) { // on the file this walk through the list began at: as it was left
+    state.back.pop()
+    Object.assign(openFile(r.path, false), { raw: last.raw, offset: last.offset })
+  } else openFile(r.path).passed = true
+}
+
+/** J and K: the next or previous file in the list's order, from the open one, or in the list from the cursor. */
+function stepFile(n: 1 | -1) {
+  const all = rows(), files = all.filter((r) => !r.dir), d = state.doc
+  let at = cursor(all)
+  if (state.focus === "reader" && d && all[at]?.path !== d.path) {
+    // In a folder that is closed, the file is where that folder is.
+    const row = all.findIndex((r) => r.path === d.path), i = row >= 0 ? row : all.findLastIndex((r) => r.dir && isUnder(d.path, r.path))
+    if (i >= 0) at = i
+  }
+  const to = n > 0 ? all.findIndex((r, i) => i > at && !r.dir) : all.findLastIndex((r, i) => i < at && !r.dir)
+  if (to < 0) return flash(`no file ${n > 0 ? "after" : "before"} this one${state.filter ? ` matches "${state.filter}"` : state.recent ? "" : " in the open folders"}`)
+  const r = all[to]!, go = () => {
+    openFile(r.path)
+    Object.assign(state, { cur: r.key, follow: true })
+    if (state.narrow) state.focus = "reader"
+    say(`${files.indexOf(r) + 1} of ${files.length} · ${r.name}`)
+  }
+  if (r.path === state.edit?.doc.path) go() // the file that is being edited
+  else leave(go)
 }
 
 /** Go to the reader, with the left pane's cursor on the open file. */
@@ -615,15 +728,24 @@ function view(frame: Frame) {
   frame.mouse = !state.select
 
   // Header.
-  const x = text(frame, 1, head.y, " FILES ", s(C.bg, C.badge, { bold: true })) + 1
+  let x = text(frame, 1, head.y, " FILES ", s(C.bg, C.badge, { bold: true })) + 1
+  if (state.narrow) x = text(frame, x, head.y, state.focus === "tree" ? "1/2" : "2/2", s(C.faint)) + 1
   const facts = d && !d.say ? `${d.raw && d.kind !== "text" && !state.edit ? "raw · " : ""}${d.count} line${d.count === 1 ? "" : "s"} · changed ${age(d.at)} ago` : ""
   // That a page is shown as text matters more than the facts: without room for both, it stays.
   const asText = d?.kind === "html" && !d.raw && !d.say && !state.edit
   const served = state.preview ? `preview on :${state.preview.port}` : ""
   const says = asText ? [`shown as text, o opens the page · ${facts}`, "shown as text, o opens the page", "as text · o: page"] : [facts]
   const info = !asText && !served ? facts : [...says.map((t) => [served, t].filter(Boolean).join(" · ")), served].find((t) => W - x - t.length >= 24) ?? ""
-  const title = state.edit ? `editing ${basename(state.edit.doc.path)}` : d ? tilde(d.path) : ROOTS.length > 1 ? `${ROOTS.length} folders` : tilde(ROOTS[0]!)
-  const end = text(frame, x, head.y, pathTail(title, Math.max(8, W - x - (W > 60 || asText || served ? info.length + 3 : 1))), s(C.text, C.bg, { bold: true }))
+  // What the tree starts at, then the open file, from there on when it is in the tree; where one of the two shows, its own.
+  const root = ROOTS.length > 1 ? `${ROOTS.length} folders` : tilde(ROOTS[0]!), listOnly = state.narrow && state.focus === "tree"
+  const inTree = d && !state.narrow && ROOTS.length === 1 && isUnder(d.path, ROOTS[0]!)
+  const title = !d || listOnly ? root : state.edit ? `editing ${basename(state.edit.doc.path)}` : inTree ? relative(ROOTS[0]!, d.path) : tilde(d.path)
+  const room = Math.max(8, W - x - (W > 60 || asText || served ? info.length + 3 : 1)), name = pathTail(title, room), left = room - widthOf(name) - 3
+  if (d && !state.narrow && left >= 8) {
+    x = text(frame, x, head.y, pathTail(root, left), s(C.sub))
+    x = text(frame, x, head.y, " › ", s(C.faint))
+  }
+  const end = text(frame, x, head.y, name, s(C.text, C.bg, { bold: true }))
   if (end + info.length + 2 < W) text(frame, W - info.length - 1, head.y, info, s(C.faint))
   text(frame, 0, rule.y, "─".repeat(W), s(C.rule))
 
@@ -631,7 +753,7 @@ function view(frame: Frame) {
     state.tree = state.focus === "tree" ? main : NONE
     state.body = state.focus === "reader" ? main : NONE
   } else {
-    const [tree, line, body] = split(main, "columns", [clamp(Math.round(W * 0.26), 24, 44), 1, -1])
+    const [tree, line, body] = split(main, "columns", [Math.min(clamp(Math.round(W * 0.26), 24, 44), W >> 1), 1, -1])
     state.tree = tree; state.body = body
     if (!state.select) for (let y = line.y; y < line.y + line.rows; y++) text(frame, line.x, y, "│", s(state.focus === "reader" ? C.accent : C.rule))
   }
@@ -655,19 +777,22 @@ function view(frame: Frame) {
     ...(d ? [...OWN].map(([k, c]) => `${k} ${truncate(labelOf(k, c), 20)}`) : []), ...(state.back.length ? ["⌫ back"] : []),
   ]
   const editor = typesHere() ? state.edit!.ed : undefined, where = editor?.status() ?? ""
+  // Where one of the two shows, w is what brings the other: it comes first.
+  const swap = state.focus !== "tree" ? `w ${state.narrow ? "files" : state.recent ? "list" : "tree"}` : state.edit ? "w editor" : state.narrow ? "w page" : "w reader"
+  const [first, later] = state.narrow ? [[swap], []] : [[], [swap]]
   const keys = editor ? (editor.asking ? [] : ["ctrl+s save · esc close", "⇧tab tree", "ctrl+z undo"])
     : state.select ? ["select mode · s or esc to leave", "↑↓ scroll"]
     : state.typing ? [state.recent ? "file name, in this list" : "file name, in the folders opened so far", "↑↓ move", "⏎ open", "esc clears"]
-    : state.focus === "tree" ? ["↑↓ move", "⏎ open", ...(state.recent ? [] : ["← collapse"]), "/ filter", ...(state.filter ? ["x clears it"] : []), state.edit ? "w editor" : "w reader", other, ...mine, "v move", "q close", "? keys"]
-    : state.sel && state.body.rows ? [...(OWN.has("a") ? [] : ["a whole page"]), "c copy the file", "↑↓ scroll", "w tree", "? keys", "esc deselects"]
-    : ["↑↓ scroll", ...mine, ...(d && d.kind !== "text" ? [`r ${d.raw ? "rendered" : "raw"}`] : []),
-      ...(d ? [`o ${isPage(d) ? "browser" : "its app"}`, "e edit", "s select", "c copy", ...(page && codeBlocks(d).length ? ["C copy code"] : []), "y copy path"] : []), `w ${state.recent ? "list" : "tree"}`, other, "g G ends", "v move", "q close", "? keys"]
+    : state.focus === "tree" ? [...first, "↑↓ move", "⏎ open", ...(state.recent ? [] : ["← collapse"]), "/ filter", ...(state.filter ? ["x clears it"] : []), ...later, ...(state.recent ? [] : ["- folder above"]), other, ...mine, "v move", "q close", "? keys"]
+    : state.sel && state.body.rows ? [...first, ...(OWN.has("a") ? [] : ["a whole page"]), "c copy the file", "↑↓ scroll", ...later, "? keys", "esc deselects"]
+    : [...first, "↑↓ scroll", ...(d ? ["J K next file"] : []), ...mine, ...(d && d.kind !== "text" ? [`r ${d.raw ? "rendered" : "raw"}`] : []),
+      ...(d ? [`o ${isPage(d) ? "browser" : "its app"}`, "e edit", "s select", "c copy", ...(page && codeBlocks(d).length ? ["C copy code"] : []), "y copy path"] : []), ...later, other, "g G ends", "v move", "q close", "? keys"]
   const top = Math.min(d?.offset ?? 0, maxTop())
   const place = editor ? [state.flash || busy(), W < 70 ? where.replace(/line (\d+), column /, "$1:") : where].filter(Boolean).join(" · ") : state.flash || busy() || (d && !state.edit && !d.say && state.body.rows && state.total > state.body.rows ? `${top + 1}–${Math.min(state.total, top + state.body.rows)} of ${state.total}` : "")
   // What doesn't fit goes, the last key (? lists them all) staying; while editing, the first.
-  const room = Math.max(0, W - widthOf(place) - 4)
-  while (keys.length > (state.select || editor ? 1 : 2) && widthOf(keys.join(" · ")) > room) keys.splice(editor ? -1 : -2, 1)
-  text(frame, 1, foot.y, truncate(keys.join(" · "), room), s(C.faint))
+  const free = Math.max(0, W - widthOf(place) - 4)
+  while (keys.length > (state.select || editor ? 1 : 2) && widthOf(keys.join(" · ")) > free) keys.splice(editor ? -1 : -2, 1)
+  text(frame, 1, foot.y, truncate(keys.join(" · "), free), s(C.faint))
   if (place) text(frame, Math.max(1, W - widthOf(place) - 1), foot.y, truncate(place, W - 2), s(state.flash || busy() ? C.accent : C.faint, C.bg, { bold: !!state.flash }))
 }
 /** What your own commands are doing, while they run. */
@@ -713,7 +838,7 @@ function drawReader(frame: Frame, s: Style) {
   const b = state.body, area = pageArea()
   if (!state.doc) {
     state.total = 0
-    text(frame, area.x, area.y, truncate("Pick a file on the left: ↑↓ then ⏎.", area.columns), s(C.faint))
+    text(frame, area.x, area.y, truncate(state.narrow ? "No file is open: w shows the list." : "Pick a file on the left with ↑↓.", area.columns), s(C.faint))
     return
   }
   const was = laid, lines = layout(frame, state.doc, area.columns)
@@ -780,11 +905,16 @@ function land(d: Doc) {
 }
 
 const KEYS: [string, string][] = [
-  ["⇥ / w", "switch between the tree and the reader (in a narrow pane: which one shows)"],
-  ["↑↓ / j k", "tree: move · reader: scroll"],
-  ["⏎", "open the file and go to the reader; expand or collapse a folder"],
-  ["→ / d", "in the tree: open the file and stay there; expand a folder"],
-  ["← / u", "in the tree: collapse the folder, or go up to it"],
+  ["⇥ / w", `switch between the tree and the reader${NARROW > 0 ? ` (in a pane under ${NARROW} columns: which one shows)` : ""}`],
+  ["↑↓ / j k", "tree: move, and the file you stop on shows in the reader (not in a narrow pane) · reader: scroll"],
+  ["⏎", "go to the reader with the file; expand or collapse a folder"],
+  ["→ / d", "in the tree: go to the reader with the file; expand a folder"],
+  ["← / u", "in the tree: collapse the folder, or go up to it; on the top row the same as -"],
+  ["J K / ⇧↓ ⇧↑", "the next and previous file in the list, also from the reader; closed folders are skipped"],
+  ["-", "start the tree one folder higher, up to the folder your home folder is in"],
+  [".", "start the tree at the folder the cursor is on"],
+  ["~", "start the tree at your home folder"],
+  ["z Z", "close every folder; open the ones down to the open file again"],
   ["/", "filter by file name in the folders opened so far (esc or x clears it)"],
   ["PgUp PgDn u d", "in the reader: a page up or down; space is a page down too"],
   ["g G", "start and end of the file"],
@@ -983,13 +1113,32 @@ function rex(args: string[], done: (err: string, out: string) => void) {
 }
 
 const isPage = (d: Doc) => d.kind === "markdown" || d.kind === "html"
-let starting: Promise<Preview> | undefined
+let server: undefined | { folders: string; up: Promise<Preview> }
+/** The server of the pages in the folders the tree shows. It gets a copy of them: when the tree starts somewhere else, it
+ *  is closed and another one started, so an address handed out before never opens more than it did then. */
+function previewServer(): Promise<Preview> {
+  const roots = [...ROOTS, ...[...came].filter((c) => ROOTS.some((r) => isUnder(c, r)))], folders = roots.join("\0"), old = server
+  if (old?.folders === folders) return old.up
+  const start = () => startPreview({ roots, bind: CFG.preview?.bind, host: CFG.preview?.host, ignore: CFG.ignore })
+  const mine = server = { folders, up: old ? old.up.then((p) => p.close(), () => {}).then(start) : start() }
+  mine.up.then((p) => {
+    if (server !== mine) return
+    state.preview = p
+    if (old) flash("preview restarted")
+  }, (e) => {
+    if (server !== mine) return
+    server = state.preview = undefined
+    if (old) flash(`no preview: ${(e as Error).message}`)
+  })
+  return mine.up
+}
 /** The address of a file's page; undefined for a file outside this view's folders. The server starts with the first
  *  one, and goes with this process. */
 async function pageUrl(file: string): Promise<string | undefined> {
-  starting ??= startPreview({ roots: ROOTS, bind: CFG.preview?.bind, host: CFG.preview?.host, ignore: CFG.ignore })
-  try { state.preview = await starting } catch (e) { starting = undefined; throw e }
-  return state.preview.urlOf(file)
+  for (;;) {
+    const up = previewServer(), preview = await up
+    if (server?.up === up) return preview.urlOf(file) // else the tree went somewhere else meanwhile
+  }
 }
 
 /** o: a page in the browser; any other file in its own app, on the computer the Rex app runs on. */
@@ -1140,6 +1289,7 @@ function listLinks() {
   }))
 }
 function followFile(file: string, line: number, anchor?: string) {
+  if (state.doc) state.doc.passed = false // a page a link was followed from is one to come back to
   const d = openFile(file)
   showOpen()
   if (anchor !== undefined) goToAnchor(d, anchor)
@@ -1150,12 +1300,11 @@ function followFile(file: string, line: number, anchor?: string) {
 }
 /** A link to a folder: shown in the tree, when it is in there. */
 function openFolder(dir: string) {
-  const root = ROOTS.findIndex((r) => dir === r || dir.startsWith(r.endsWith(sep) ? r : r + sep))
+  const root = ROOTS.findIndex((r) => dir === r || isUnder(dir, r))
   if (root < 0) return flash(`${tilde(dir)} is a folder outside this tree`)
   if (state.recent) showRecent(false)
   state.filter = ""
-  if (dir !== ROOTS[root]) reveal(dir)
-  expanded.add(keyOf(root, dir)); list(dir)
+  openTo(root, dir)
   Object.assign(state, { cur: keyOf(root, dir), follow: true, focus: "tree" })
 }
 function openUrl(url: string) {
@@ -1289,7 +1438,7 @@ function moveTo(i: number, all: Row[]) {
   const r = all[clamp(i, 0, all.length - 1)]
   if (r) { state.cur = r.key; state.follow = true }
 }
-const step = (n: number) => { const all = rows(); moveTo(cursor(all) + n, all) }
+const step = (n: number) => { const all = rows(); moveTo(cursor(all) + n, all); rest() }
 const selected = () => { const all = rows(); return all[cursor(all)] }
 const scrollTo = (n: number) => { if (state.doc && !state.doc.say) Object.assign(state.doc, { offset: clamp(n, 0, maxTop()), mark: -1 }) }
 const scrollBy = (n: number) => scrollTo(Math.min(state.doc?.offset ?? 0, maxTop()) + n)
@@ -1318,16 +1467,17 @@ function activate(r: Row | undefined, how: "enter" | "right" | "click") {
   const open = () => {
     openFile(r.path)
     state.typing = false
-    if (how === "enter" || state.narrow) state.focus = "reader"
+    if (how !== "click" || state.narrow) state.focus = "reader"
   }
   if (r.path === state.edit?.doc.path) open() // the file that is being edited
   else leave(open)
 }
 
-/** ←: fold the folder the cursor is on, else go to the folder above. */
+/** ←: fold the folder the cursor is on, else go to the folder above, which for the tree's first row isn't in it yet. */
 function collapse() {
   const all = rows(), at = cursor(all), r = all[at]
   if (!r) return
+  if (r.dir && r.depth === 0) return treeKey("-")
   if (r.dir && r.open && !state.filter) { expanded.delete(r.key); return }
   for (let i = at - 1; i >= 0; i--) if (all[i]!.depth < r.depth) return moveTo(i, all)
 }
@@ -1396,6 +1546,7 @@ function mouse(m: NonNullable<Key["mouse"]>, frame: Frame): boolean {
 // Everything is read before the first frame is drawn.
 ROOTS.forEach((r, i) => { expanded.add(keyOf(i, r)); list(r) })
 const first = opt("--open")[0] ?? (TARGET && !isDir(TARGET) ? TARGET : "")
+if (START) { openTo(0, START); state.cur = keyOf(0, START) }
 if (first) { openFile(expand(first)); reveal(expand(first)); state.focus = "reader" }
 if (argv().includes("--recent")) showRecent(true)
 
@@ -1406,6 +1557,9 @@ const app = runApp({
   keys: (key, frame) => {
     const is = (k: string) => matchesShortcut(key, k)
     const ch = key.name === "char" && !key.ctrl && !key.alt ? key.text : ""
+    // Any key but the ones that move on is about the file the cursor is on, also when that one isn't shown yet.
+    if (!key.mouse && !is("up") && !is("down") && ch !== "j" && ch !== "k") showRested()
+    if (state.focus === "reader" && state.doc) state.doc.passed = false
     // Ctrl+C ends the view wherever it is pressed; in the editor it is the editor's.
     if (is("ctrl+c") && state.edit?.ed.dirty && (state.help || state.list || !typesHere())) {
       state.help = false; state.list = undefined
@@ -1443,7 +1597,8 @@ const app = runApp({
     if (ch === "q") { leave(() => app.exit(0)); return true }
     if (ch === "v") {
       // The new copy starts in another folder: name the root and the open file in full.
-      const args = [...(FROM_CONFIG ? [] : [ROOTS[0]!]), ...(state.recent ? ["--recent"] : []), ...(state.doc ? ["--open", state.doc.path] : [])]
+      const asConfig = FROM_CONFIG && (ROOTS.length > 1 || ROOTS[0] === CFG.roots[0])
+      const args = [...(asConfig ? [] : [ROOTS[0]!]), ...(state.recent ? ["--recent"] : []), ...(state.doc ? ["--open", state.doc.path] : [])]
       leave(() => flash(moveSelf("files", args, () => app.exit(0))))
       return true
     }
@@ -1475,6 +1630,9 @@ const app = runApp({
     if (ch === "e" && CFG_EDITOR) { editOutside(); return true }
     if (ch === "e" || ch === "E") { editHere(frame); return true }
     if (ch === "t") { showRecent(!state.recent); state.focus = "tree"; return true }
+    if (ch === "J" || is("shift+down")) { stepFile(1); return true }
+    if (ch === "K" || is("shift+up")) { stepFile(-1); return true }
+    if (ch && "-~.zZ".includes(ch)) { treeKey(ch); return true }
     if (ch === "r") {
       if (state.doc && state.doc.kind !== "text") leave(() => Object.assign(state.doc!, { raw: !state.doc!.raw, offset: 0, mark: -1, jump: -1 })); else flash(state.doc ? "this file has no rendered form" : "no file is open")
       return true

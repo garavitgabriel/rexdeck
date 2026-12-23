@@ -44,7 +44,7 @@ export type HubConfig = {
 export type FileCommand = { label: string; run?: string; send?: string }
 
 /** The one-character keys the files view uses itself, so `files.commands` can't have them. */
-export const FILES_KEYS = [..."bcdeghjklnopqrstuvwxyCEGO[]/? "]
+export const FILES_KEYS = [..."bcdeghjklnopqrstuvwxyzCEGJKOZ[]/?-~. "]
 
 /** Regex strings (case-insensitive) that pick a builder return's "## " sections by meaning. */
 export type ReturnHeadings = { questions: string; decisions: string; deviations: string; shipped: string }
@@ -60,8 +60,9 @@ export type Config = {
   /** The files view: folders it opens without a PATH, names it leaves out, and the command its e key runs
    *  ({file} is the path; without it the path goes at the end). No editor: e edits the file in the view, as E always does.
    *  `browser` is the command its o key opens a page with ({url}, the same way; default `rex open`). `preview` is the
-   *  server of those pages: the address it listens on (default 127.0.0.1) and the name in its links (default: that). */
-  files: { roots: string[]; ignore: string[]; editor?: string; browser?: string; preview?: { bind?: string; host?: string }; commands: Record<string, FileCommand> }
+   *  server of those pages: the address it listens on (default 127.0.0.1) and the name in its links (default: that).
+   *  Under `narrow` columns the list and the page show one at a time; 0 always shows both. */
+  files: { roots: string[]; ignore: string[]; narrow: number; editor?: string; browser?: string; preview?: { bind?: string; host?: string }; commands: Record<string, FileCommand> }
   hubs: Record<string, HubConfig>
   defaultHub?: string
 }
@@ -70,7 +71,7 @@ export const DEFAULT_HEADINGS: ReturnHeadings = { questions: "question|needs? yo
 
 const DEFAULTS: Config = {
   builders: { returns: [], repos: [], scanRoot: "~/Projects", days: 14, silentHours: 3, every: 30, questionPattern: DEFAULT_HEADINGS.questions, headings: DEFAULT_HEADINGS },
-  files: { roots: [], ignore: [], commands: {} },
+  files: { roots: [], ignore: [], narrow: 90, commands: {} },
   hubs: {},
 }
 

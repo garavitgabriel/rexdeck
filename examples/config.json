@@ -25,6 +25,7 @@
       "dist",
       "build"
     ],
+    "narrow": 90,
     "editor": "nvim {file}",
     "browser": "rex open {url}",
     "preview": {
