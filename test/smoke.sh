@@ -355,6 +355,7 @@ served preview-rex "$D/config.json" "$OUT/my docs/plan.md" "$OUT/rex.log"
 url=$(cat "$OUT/preview-rex.url"); port=$(echo "$url" | sed -n 's,^http://127\.0\.0\.1:\([0-9]*\)/.*,\1,p')
 grep -Eqx "open\|http://127\.0\.0\.1:[0-9]+/[A-Za-z0-9_-]{22}/.*/my%20docs/plan\.md\|" "$OUT/rex.log"; is files-preview-opens $? "$(cat "$OUT/rex.log")"
 has files-preview-page preview-rex.html '<h1 id="quarterly-plan">Quarterly plan</h1>' "<td>Checkout rework</td>" '<pre><code class="language-sh">'
+has files-preview-copy preview-rex.html ">Copy page</button>" ">Copy as markdown</button>" 'addEventListener("copy"'
 onscreen "$OUT/preview-rex.o.all" "preview on :${port:-none}"; is files-preview-header $?
 grep -qxF -- "${url:-none}" "$OUT"/clip.[0-9]*; is files-preview-copied $?
 onscreen "$OUT/preview-rex.7s.all" "copied $url"; is files-preview-shown $?
@@ -371,6 +372,7 @@ printf '{ "files": { "browser": "\\"%s\\" --title \\"a $HOME\\" {url} --beside" 
 served preview-own "$OUT/browser.json" test/fixtures/html/report.html "$OUT/browser.log"
 grep -Eqx -- "--title\|a \\\$HOME\|http://127\.0\.0\.1:[0-9]+/[A-Za-z0-9_-]{22}/.*/test/fixtures/html/report\.html\|--beside\|" "$OUT/browser.log" && [ ! -s "$OUT/rex.log" ]; is files-preview-browser $? "$(cat "$OUT/browser.log" "$OUT/rex.log")"
 has files-preview-html preview-own.html "$(sed -n 1p test/fixtures/html/report.html)" "new EventSource"
+! grep -qF 'addEventListener("copy"' "$OUT/preview-own.html"; is files-preview-html-copy $?
 [ "$(cat "$OUT/preview-own.after")" = 7 ]; is files-preview-browser-closes $?
 # Any other file opens as before: itself, and no server.
 steps keys-code-open "$OUT/my docs/sample.ts" o

@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { headings } from "../src/md-outline.ts"
-import { markdownToHtml } from "../src/md-html.ts"
+import { cleanHtml, markdownToHtml } from "../src/md-html.ts"
 
 let bad = 0
 const ok = (name: string, pass: boolean, got: unknown = "") => {
@@ -80,6 +80,43 @@ is("Windows line ends and a byte order mark", "\uFEFF# a\r\n\r\nb\r\n", '<h1 id=
 is("an empty file", "", "")
 ok("the title: the one given, else the first heading", markdownToHtml("# A *b*", { title: "T" }).includes("<title>T</title>") && markdownToHtml("x\n# A *b*").includes("<title>A b</title>"))
 ok("light and dark, a column of 72 characters, tables that scroll", ["prefers-color-scheme: dark", "max-width: 72ch", ".scroll { overflow-x: auto", 'name="viewport"'].every((t) => markdownToHtml("").includes(t)))
+
+// ── copied out of the page: cleanHtml() ──
+/** All it may write: no class, no id, no colours, and a style only on code and cells. */
+const CLEAN = /<(?:\/?(?:p|h[1-6]|ul|ol|li|blockquote|strong|em|s|table|thead|tbody|tr)|\/(?:pre|code|t[hd]|a)|br|hr|(?:pre|code) style="font-family: monospace"|t[hd](?: (?:col|row)span="\d+")* style="border: 1px solid #999; padding: 4px 8px"|a href="[^"<>]*"|ol start="\d+")>/g
+const strayCopy = (html: string) => html.replace(CLEAN, "").match(/<[\s\S]{0,40}/)?.[0]
+const copy = (name: string, html: string, want: string) => { const got = cleanHtml(html).trim(); ok(`copied: ${name}`, got === want && !strayCopy(got), got) }
+/** Without the styles, which are the same everywhere. */
+const plain = (html: string) => cleanHtml(html).replace(/ style="[^"]*"/g, "").trim()
+{
+  const brief = cleanHtml(main(readFileSync(join(import.meta.dirname, "fixtures/docs/brief.md"), "utf8")))
+  ok("copied brief.md: no color, background, class= or var(", !/color|background|class=|var\(/i.test(brief), brief.match(/.{20}(?:color|background|class=|var\().{20}/i)?.[0])
+  ok("copied brief.md: headings, bold, tables, code and links are kept", ["<h1>", "<h2", "<h3", "<strong", "<em", "<table", "<thead>", "<pre", "<ol>", "<blockquote>", "<hr>", '<a href="https://status.example.com/'].every((t) => brief.includes(t)), brief.slice(0, 200))
+  ok("copied brief.md: a nested list is a <ul> in an <li>", /<li>(?:(?!<\/li>)[\s\S])*<ul>\s*<li>raise it for one night first<\/li>/.test(brief))
+  ok("copied brief.md: only the tags a document needs", !strayCopy(brief), strayCopy(brief))
+  ok("copied brief.md: its frontmatter is a plain table of two columns", plain(main(readFileSync(join(import.meta.dirname, "fixtures/docs/brief.md"), "utf8"))).startsWith("<table>\n<tbody>\n<tr><td>owner</td><td>sam</td></tr>\n<tr><td>status</td><td>draft</td></tr>\n"))
+}
+copy("a task list has \u2610 and \u2611 as text", main("- [ ] a\n- [x] b"), "<ul>\n<li>\u2610 a</li>\n<li>\u2611 b</li>\n</ul>")
+copy("also in a list with paragraphs, as a browser writes it", '<li class="task"><input type="checkbox" disabled="" checked=""><p>b</p>\n<p>c</p></li>', "<li><p>\u2611 b</p>\n<p>c</p></li>")
+copy("a <script> in the source is still text", main("<script>alert(1)</script>"), "<p>&lt;script&gt;alert(1)&lt;/script&gt;</p>")
+copy("lists in lists, a list from 3 on", main("3. a\n   - b\n     - c\n4. d"), '<ol start="3">\n<li>a\n<ul>\n<li>b\n<ul>\n<li>c</li>\n</ul></li>\n</ul></li>\n<li>d</li>\n</ol>')
+copy("emphasis, a link as it is written, an image as its text", main("**a** *b* ~~c~~ [d](e.md#f) ![g](h.png)"), '<p><strong>a</strong> <em>b</em> <s>c</s> <a href="e.md#f">d</a> g</p>')
+copy("a code block without the line after it", main("```ts\na < b\n\n  c\n```"), '<pre style="font-family: monospace"><code style="font-family: monospace">a &lt; b\n\n  c</code></pre>')
+{
+  const want = "<table>\n<thead>\n<tr><th>a</th><th>b</th></tr>\n</thead>\n<tbody>\n<tr><td>1</td><td></td></tr>\n</tbody>\n</table>"
+  const ours = plain(main("| a | b |\n|:-:|--:|\n| 1 | |")), browser = plain('<div class="scroll"><table>\n<tbody><tr><th style="text-align:center">a</th><th style="text-align:right">b</th></tr>\n<tr><td style="text-align:center">1</td><td></td></tr>\n</tbody></table></div>')
+  ok("copied: a table has a head and a body, also with the <tbody> a browser adds", ours === want && browser === want, [ours, browser])
+}
+copy("what a selection leaves empty at its end is dropped", '<h2 id="a">A</h2>\n<p></p><ul><li></li></ul><div class="scroll"><table><tbody><tr><th></th></tr></tbody></table></div>', "<h2>A</h2>")
+copy("buttons, scripts, styles and comments are dropped with what is in them", '<p>a</p><!-- b --><button type="button">Copy page</button><script nonce="x">if (a < b) "</p>"</script><style>p { color: red }</style>', "<p>a</p>")
+copy("a page that isn't ours: b, i, colours, handlers, text in a <div>", '<div class="x" style="color:red" onclick="x()">one <b style="background:#000">two</b><div>three</div></div><font color="red"><i id="y">four</i></font>', "<p>one <strong>two</strong></p>\n<p>three</p>\n<em>four</em>")
+copy("a > in an attribute, a tag that isn't closed, one that closes nothing, a lone <", '<p title="a > b" data-x=\'"\'>1 < 2</b> <em>3', "<p>1 &lt; 2 <em>3</em></p>")
+for (const to of ["javascript:alert(1)", " JaVa\tScript:alert(1)", "javascript&#58;alert(1)", "java&#x0a;script&colon;alert(1)", "data:text/html,x", "vbscript:x"]) copy(`no link to ${JSON.stringify(to)}`, `<a href="${to}">x</a>`, "x")
+for (const [where, source] of Object.entries({ "a link": `[a](<x"onclick=y>) [a](x"onclick="y)`, "an image": `![${quote}](a"b "t'<i>")`, "a code block": "```" + quote + "\n" + quote + "\n```", "a heading": `# ${quote}`, "a table": `| ${quote} |\n|---|\n| ${quote} |`, "frontmatter": `---\nkey: ${quote}\n${quote}: x\n---\n`, "a list, a quote": `- ${quote}\n\n> ${quote}` })) {
+  const got = cleanHtml(main(source))
+  ok(`copied: nothing gets out of ${where}`, !strayCopy(got) && !/<script/i.test(got) && got.length > 10, strayCopy(got))
+}
+ok("a scheme that is asked for is on the root, by default there is none", markdownToHtml("", { theme: "light" }).includes('\n<html data-theme="light">\n') && markdownToHtml("", { theme: "dark" }).includes('\n<html data-theme="dark">\n') && markdownToHtml("").includes("\n<html>\n"))
 
 // ── slow ones: 2 MB of marks that never close ──
 const start = Date.now()

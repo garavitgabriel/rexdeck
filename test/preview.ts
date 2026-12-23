@@ -4,6 +4,8 @@ import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync 
 import { request, type IncomingHttpHeaders } from "node:http"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { runInNewContext, Script } from "node:vm"
+import { cleanHtml } from "../src/md-html.ts"
 import { startPreview } from "../src/preview.ts"
 
 setTimeout(() => { console.log("FAIL  still running after 30 seconds"); process.exit(1) }, 30_000).unref()
@@ -56,6 +58,31 @@ for (const [name, type] of [["s.css", "text/css; charset=utf-8"], ["p.png", "ima
   const a = await ask(`${dir}/${name}`)
   ok(`${name} is ${type}`, a.status === 200 && a.type === type && a.text.length > 3, a)
 }
+// ── copying, and the colour scheme ──
+/** The scripts in a page, each one parsed: a mistake in one would only show in a browser. */
+const scriptsOf = (text: string) => [...text.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)].map((m) => { new Script(m[1]!); return m[1]! })
+const copies = (text: string) => scriptsOf(text).some((s) => s.includes('addEventListener("copy"'))
+ok("a .md page has the copy listener, both buttons and a switch for the scheme", copies(page.text) && page.text.includes(">Copy page</button>") && page.text.includes(">Copy as markdown</button>") && page.text.includes("rexdeck-theme"))
+ok("its scripts all have the nonce of its policy, and none is written on a tag", page.text.split("<script").length === 4 && page.text.split(`<script nonce="${/'nonce-([^']+)'/.exec(String(page.headers["content-security-policy"]))?.[1]}">`).length === 4 && !/<[^>]* on\w+=/.test(page.text.replace(/<script[\s\S]*?<\/script>/g, "")))
+{
+  // The function as the page has it, on its own: it may not need anything else of the module.
+  const own = scriptsOf(page.text).find((s) => s.includes("const clean = "))!.split("const clean = ")[1]!.split("\n  // A selection inside")[0]!
+  const body = page.text.split("<main>")[1]!.split("</main>")[0]! + '<ul><li class="task"><input type="checkbox" checked=""><p>a &amp; b</p></li></ul><table><tbody><tr><th>c</th></tr><tr><td>1</td></tr></tbody></table><pre><code>x\n</code></pre>'
+  ok("the page cleans with the function that is tested, and it runs by itself", own === String(cleanHtml) && runInNewContext(`(${own})`)(body) === cleanHtml(body) && cleanHtml(body).includes("<p>\u2611 a &amp; b</p>"))
+}
+const root0 = (text: string) => text.match(/<html[^>]*>/)![0]
+const themes = await Promise.all(["?theme=light", "?theme=dark", '?theme="><script>', ""].map(async (q) => root0((await ask(plan + encodeURI(q))).text)))
+ok("?theme=light and ?theme=dark force the scheme, anything else doesn't", themes.join() === '<html data-theme="light">,<html data-theme="dark">,<html>,<html>', themes)
+const rest = (text: string, source: string) => (text.startsWith(source + "\n") ? text.slice(source.length + 1) : "")
+ok("an HTML page without ?clean=1: its own bytes and the reload script, nothing for copies", /^<script>\(\(\) => \{\n  const key = "rexdeck-scroll "[\s\S]*<\/script>\n$/.test(rest(html.text, files["root/page.html"]!)) && !copies(html.text) && scriptsOf(html.text).length === 1)
+const clean = await ask(`${dir}/page.html?clean=1`)
+ok("with ?clean=1: the copy listener too, in ASCII for a page in any charset", rest(clean.text, files["root/page.html"]!) !== "" && copies(clean.text) && clean.text.split("<script").length === 3 && /^[\x00-\x7f]*$/.test(rest(clean.text, files["root/page.html"]!)) && !clean.text.includes("Copy page"))
+for (const [name, own] of [["addEventListener", "<script>document.addEventListener('copy', mine)</script>"], ["oncopy", '<body oncopy="mine()">'], ["jQuery", '<script>$(document).on("cut copy", mine)</script>']] as const) {
+  writeFileSync(join(root, "own.html"), own)
+  const a = await ask(`${dir}/own.html?clean=1`)
+  ok(`with ?clean=1, a page with a copy handler of its own (${name}) is left alone`, scriptsOf(rest(a.text, own)).length === 1 && !rest(a.text, own).includes("clipboardData"))
+}
+
 const head = await ask(plan, { method: "HEAD" })
 ok("HEAD: the same without the page", head.status === 200 && head.text === "" && Number(head.headers["content-length"]) > 1000, head)
 for (const [name, path] of [["a dotfile", `${dir}/.env`], ["a file in a dot folder", `${dir}/.git/config.md`], ["a file in an ignored folder", `${dir}/drafts/d.md`]] as const) {

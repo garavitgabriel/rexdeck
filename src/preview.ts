@@ -12,7 +12,7 @@ import { createServer, type OutgoingHttpHeaders, type ServerResponse } from "nod
 import { isIPv6, type AddressInfo } from "node:net"
 import { basename, extname, resolve } from "node:path"
 import { pipeline } from "node:stream"
-import { markdownToHtml } from "./md-html.ts"
+import { cleanHtml, markdownToHtml } from "./md-html.ts"
 
 export type Preview = {
   port: number
@@ -65,6 +65,107 @@ const reloader = (look: string, nonce = "") => `<script${nonce && ` nonce="${non
 })()</script>
 `
 
+/** Puts what is copied on the clipboard as cleanHtml() leaves it, and as plain text. A page that has done something with
+ *  the copy itself is left alone. Only ASCII in it, as in cleanHtml(). */
+const copier = `const clean = ${cleanHtml}
+  // A selection inside a list, a table or bold text doesn't have that tag itself: what it needs of the tags around it is put
+  // back. A heading or a quote only when all of it is selected, and a code block for more than a line of it.
+  const htmlOf = (range) => {
+    const box = document.createElement("div"), text = range.toString().trim()
+    box.append(range.cloneContents())
+    for (const i of box.querySelectorAll("input")) i.toggleAttribute("checked", i.checked)
+    for (let up = range.commonAncestorContainer; up && up !== document.body; up = up.parentNode) {
+      const tag = up.nodeName, whole = () => up.textContent.trim() === text
+      if (!/^(?:A|B|STRONG|I|EM|S|DEL|STRIKE|CODE|KBD|SAMP|TT)$/.test(tag)
+        && !/^(?:LI [UO]L|T[DH] TR|TR T(?:ABLE|BODY|HEAD|FOOT)|T(?:BODY|HEAD|FOOT) TABLE)$/.test(box.firstElementChild?.nodeName + " " + tag)
+        && !(tag === "PRE" && (text.includes(String.fromCharCode(10)) || whole())) && !(/^(?:H[1-6]|BLOCKQUOTE)$/.test(tag) && whole())) continue
+      const around = up.cloneNode(false)
+      while (box.firstChild) around.append(box.firstChild)
+      box.append(around)
+    }
+    return box.innerHTML
+  }
+  /** The selection as text. It has no boxes, so they stand in the page as text while it is read. */
+  const textOf = (selection) => {
+    const boxes = [...document.querySelectorAll("input[type=checkbox]")].filter((i) => selection.containsNode(i)).map((i) => { const t = document.createTextNode(i.checked ? "\\u2611 " : "\\u2610 "); i.after(t); return t })
+    const text = String(selection)
+    for (const t of boxes) t.remove()
+    return text
+  }
+  let only // text to copy in place of the selection
+  addEventListener("copy", (e) => {
+    const selection = getSelection()
+    if (e.defaultPrevented || (only === undefined && (selection.isCollapsed || e.target.closest?.("input, textarea")))) return
+    if (only === undefined) {
+      let html = ""
+      for (let i = 0; i < selection.rangeCount; i++) html += clean(htmlOf(selection.getRangeAt(i)))
+      const text = textOf(selection)
+      e.clipboardData.setData("text/html", html)
+      e.clipboardData.setData("text/plain", text)
+    } else e.clipboardData.setData("text/plain", only)
+    e.preventDefault()
+  })`
+
+/** Whether an HTML file does something of its own with a copy, as far as its source says. */
+const COPIES = /\boncopy\s*=|\baddEventListener\(\s*["'`]copy["'`]|\.on\(\s*["'`][^"'`]*\bcopy\b/i
+
+/** For a markdown page, in its head: the scheme that was chosen before, unless the address says one. */
+const themer = (nonce: string) => `<script nonce="${nonce}">try { const root = document.documentElement, was = localStorage.getItem("rexdeck-theme"); if (!root.dataset.theme && /^(?:light|dark)$/.test(was)) root.dataset.theme = was } catch {}</script>
+`
+/** For a markdown page, after its text: the buttons and what they do.
+ *  The clipboard API needs https or this machine, and Safari allows a copy only in the click itself. So the buttons copy the
+ *  old way, by selecting the page for a moment, and the source is read while the click waits. */
+const tools = (nonce: string) => `<style>
+.tools { position: fixed; top: .6rem; right: .6rem; display: flex; gap: .35rem; user-select: none; -webkit-user-select: none }
+.tools button { font: .75rem/1.4 system-ui, sans-serif; color: var(--sub); background: var(--card); border: 1px solid var(--rule); border-radius: 5px; padding: .25em .6em; cursor: pointer } .tools button:hover { color: var(--text) }
+@media (max-width: 68rem) { main { padding-top: 3.25rem } } @media print { .tools { display: none } }
+</style>
+<div class="tools"><button type="button">Copy page</button><button type="button">Copy as markdown</button><button type="button" title="Light or dark"></button></div>
+<script nonce="${nonce}">(() => {
+  ${copier}
+  const [page, markdown, theme] = document.querySelectorAll(".tools button"), root = document.documentElement
+  const copy = (text) => {
+    const selection = getSelection(), before = []
+    for (let i = 0; i < selection.rangeCount; i++) before.push(selection.getRangeAt(i).cloneRange())
+    selection.selectAllChildren(document.querySelector("main"))
+    only = text
+    try { return document.execCommand("copy") } finally { only = undefined; selection.removeAllRanges(); for (const r of before) selection.addRange(r) }
+  }
+  const source = () => {
+    const ask = new XMLHttpRequest()
+    ask.open("GET", location.pathname + "?raw=1", false)
+    ask.send()
+    if (ask.status !== 200) throw new Error("no source")
+    return ask.responseText
+  }
+  const button = (b, act) => {
+    const name = b.textContent
+    let timer
+    b.addEventListener("click", () => {
+      let done = false
+      try { done = act() } catch {}
+      b.textContent = done ? "Copied" : "Not copied"
+      clearTimeout(timer)
+      timer = setTimeout(() => { b.textContent = name }, 2000)
+    })
+  }
+  button(page, () => copy())
+  button(markdown, () => copy(source()))
+  const system = matchMedia("(prefers-color-scheme: dark)"), other = () => ((root.dataset.theme ?? (system.matches ? "dark" : "light")) === "dark" ? "light" : "dark")
+  const label = () => { theme.textContent = other() === "dark" ? "Dark" : "Light" }
+  theme.addEventListener("click", () => {
+    root.dataset.theme = other()
+    try { localStorage.setItem("rexdeck-theme", root.dataset.theme) } catch {}
+    // The address would win over the choice when the page is loaded again.
+    const url = new URL(location.href)
+    if (url.searchParams.has("theme")) { url.searchParams.delete("theme"); history.replaceState(history.state, "", url) }
+    label()
+  })
+  system.addEventListener("change", label)
+  label()
+})()</script>
+`
+
 export function startPreview(options: PreviewOptions): Promise<Preview> {
   const bind = bare(options.bind || "127.0.0.1"), host = bare(options.host || bind), token = randomBytes(16).toString("base64url")
   // localhost can only be this machine, and `rex open` on another one comes through a tunnel under that name.
@@ -112,14 +213,17 @@ export function startPreview(options: PreviewOptions): Promise<Preview> {
         const source = readFileSync(real)
         if (ask.get("raw") === "1" || source.length > MAX) return send(200, source)
         const nonce = randomBytes(12).toString("base64")
-        return send(200, markdownToHtml(source.toString("utf8"), { title: basename(path) }) + reloader(look, nonce), {
+        const asked = ask.get("theme"), theme = asked === "light" || asked === "dark" ? asked : undefined
+        // What the source says is escaped, so the first of these tags are the page's own.
+        const page = markdownToHtml(source.toString("utf8"), { title: basename(path), theme }).replace("</head>", (tag) => themer(nonce) + tag).replace("</body>", (tag) => tools(nonce) + tag)
+        return send(200, page + reloader(look, nonce), {
           "content-type": "text/html; charset=utf-8",
           "content-security-policy": `default-src 'none'; style-src 'unsafe-inline'; img-src *; connect-src 'self'; script-src 'nonce-${nonce}'; base-uri 'none'; form-action 'none'`,
         })
       }
       if (HTML.has(ext)) {
-        const source = readFileSync(real)
-        return send(200, Buffer.concat([source, Buffer.from("\n" + reloader(look))]), { "content-type": isUtf8(source) ? "text/html; charset=utf-8" : "text/html" })
+        const source = readFileSync(real), cleans = ask.get("clean") === "1" && !COPIES.test(source.toString("latin1"))
+        return send(200, Buffer.concat([source, Buffer.from("\n" + (cleans ? `<script>(() => {\n  ${copier}\n})()</script>\n` : "") + reloader(look))]), { "content-type": isUtf8(source) ? "text/html; charset=utf-8" : "text/html" })
       }
       res.writeHead(200, { ...HEADERS, "content-type": TYPES[ext] ?? "application/octet-stream" })
       if (req.method === "HEAD") return void res.end()

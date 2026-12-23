@@ -3,7 +3,9 @@
 // Nothing in the source reaches the page as HTML: every piece of it is escaped, a tag in it is shown as text, and
 // a link that would run something (javascript:, data:) is left out. The page itself loads nothing and has no script.
 //
-// The second half reads a page into blocks. The files view uses it too, so the terminal and the browser agree on
+// cleanHtml() makes what is copied out of the page fit for another document: its structure without its look.
+//
+// The last part reads a page into blocks. The files view uses it too, so the terminal and the browser agree on
 // what is a list, a table or a comment.
 import { anchorOf, headings } from "./md-outline.ts"
 
@@ -13,9 +15,13 @@ export const LONG = 20_000
 /** Frontmatter starts with a `key:` line (after any comments): a page may also open with a --- rule. */
 export const FRONTMATTER = /^---[ \t]*\n(?=(?:#[^\n]*\n)*[\w"'.-]+:(?:[ \t]|\n))([\s\S]*?)\n---[ \t]*(?:\n|$)/
 
+const LIGHT = "color-scheme: light; --bg: #fff; --text: #1f2328; --sub: #59636e; --rule: #d8dee4; --card: #f5f7f9; --link: #0860c4"
+const DARK = "color-scheme: dark; --bg: #0f1216; --text: #e4e8ed; --sub: #9aa3ae; --rule: #2b323b; --card: #181d23; --link: #7cc4ff"
+/** The system's scheme, unless the root says which one. On paper a dark page would be light text on white. */
 const STYLE = `
-:root { color-scheme: light dark; --bg: #fff; --text: #1f2328; --sub: #59636e; --rule: #d8dee4; --card: #f5f7f9; --link: #0860c4 }
-@media (prefers-color-scheme: dark) { :root { --bg: #0f1216; --text: #e4e8ed; --sub: #9aa3ae; --rule: #2b323b; --card: #181d23; --link: #7cc4ff } }
+:root { ${LIGHT} }
+@media (prefers-color-scheme: dark) { :root { ${DARK} } }
+:root[data-theme="light"] { ${LIGHT} } @media screen { :root[data-theme="dark"] { ${DARK} } }
 body { margin: 0; background: var(--bg); color: var(--text); font: 1.0625rem/1.6 system-ui, sans-serif; overflow-wrap: break-word }
 main { max-width: 72ch; margin: 0 auto; padding: 1.5rem 1.125rem 4rem }
 h1, h2, h3, h4, h5, h6 { line-height: 1.25; margin: 2em 0 .6em } h1 { font-size: 1.8rem; margin-top: .8em } h2 { font-size: 1.35rem } h3 { font-size: 1.12rem } h4, h5, h6 { font-size: 1rem }
@@ -27,14 +33,15 @@ blockquote { margin: 1em 0; padding: 0 1em; border-left: 3px solid var(--rule); 
 .front { color: var(--sub); font-size: .85em } .front table { font-size: 1em } .front th { font-weight: 600 } .front td { overflow-wrap: anywhere }
 `
 
-/** A whole HTML document for a markdown file. Its title is `opts.title`, else the first heading. */
-export function markdownToHtml(source: string, opts: { title?: string } = {}): string {
+/** A whole HTML document for a markdown file. Its title is `opts.title`, else the first heading; `opts.theme` is the
+ *  colour scheme, by default the system's. */
+export function markdownToHtml(source: string, opts: { title?: string; theme?: "light" | "dark" } = {}): string {
   // Three private characters mark what is already HTML (see inline), so the source can't have them.
   const all = source.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n").replace(/[\0\uE000-\uE002]/g, "")
   const front = all.match(FRONTMATTER), blocks = blocksOf(pageLines(front ? all.slice(front[0].length) : all, true))
   const first = blocks.find((b) => b.k === "head")
   return `<!doctype html>
-<html>
+<html${opts.theme ? ` data-theme="${opts.theme}"` : ""}>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -181,6 +188,96 @@ function emphasis(s: string): string {
   let out = "", from = 0
   for (const r of runs) { out += s.slice(from, r.at) + r.ends + r.mark.repeat(r.left) + r.starts; from = r.at + r.size }
   return out + s.slice(from)
+}
+
+// ── copying out of the page ──────────────────────────────────────────────────────────────
+/** A piece of a page as HTML that takes on the look of the document it is pasted into: headings, paragraphs, lists,
+ *  tables, code, links and emphasis, with no class, no id and no colours. It also reads HTML that isn't ours, as a
+ *  browser writes it out (innerHTML). Text goes through as it is written, so what was escaped stays escaped.
+ *
+ *  The page runs this function's own source (see preview.ts). So it uses nothing from outside itself, and has only
+ *  ASCII in it: a page it is added to may be in another charset. */
+export function cleanHtml(html: string): string {
+  type Tag = { tag: string; attrs: Map<string, string>; kids: (Tag | string)[] }
+  const TOKEN = /<!-{2}[\s\S]*?-->|<(script|style)\b[\s\S]*?<\/\1\s*>|<(\/?)([a-z][^\s\/>]*)((?:[^>"']|"[^"]*"|'[^']*')*)>|<[!?][^>]*>|[^<]+|</gi
+  const ATTR = /([^\s"'=<>\/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g
+  const SAME = new Map([["b", "strong"], ["i", "em"], ["del", "s"], ["strike", "s"], ["kbd", "code"], ["samp", "code"], ["tt", "code"]])
+  const KEPT = /^(?:p|h[1-6]|[uo]l|li|blockquote|pre|strong|em|s|a|code)$/
+  const BOX = /^(?:div|main|section|article|header|footer|aside|nav|figure|figcaption|address|details|summary|form|fieldset|dialog|center|dl|dt|dd|body)$/
+  const GONE = /^(?:head|title|button|select|textarea|template|noscript|svg|math|canvas|audio|video|iframe|object)$/
+  const EMPTY = /^(?:area|base|br|col|embed|hr|img|input|link|meta|source|track|wbr)$/
+  const BLOCK = /<(?:p|h[1-6]|[uo]l|li|blockquote|pre|table|hr)\b/
+  const MONO = ' style="font-family: monospace"', CELL = ' style="border: 1px solid #999; padding: 4px 8px"'
+  const quoted = (s: string) => s.replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+
+  // The tags as a tree. A closing tag closes all that is open in it; one that closes nothing is skipped.
+  const root: Tag = { tag: "", attrs: new Map(), kids: [] }, open = [root]
+  for (const [all, , end, name, rest] of html.matchAll(TOKEN)) {
+    const into = open[open.length - 1]!
+    if (name === undefined) { if (all === "<") into.kids.push("&lt;"); else if (all[0] !== "<") into.kids.push(all); continue }
+    const tag = SAME.get(name.toLowerCase()) ?? name.toLowerCase()
+    if (end) { const at = open.findLastIndex((o) => o.tag === tag); if (at > 0) open.length = at; continue }
+    const node: Tag = { tag, attrs: new Map(), kids: [] }
+    for (const [, key, double, single, bare] of rest!.matchAll(ATTR)) if (!node.attrs.has(key!.toLowerCase())) node.attrs.set(key!.toLowerCase(), double ?? single ?? bare ?? "")
+    into.kids.push(node)
+    if (!EMPTY.test(tag)) open.push(node)
+  }
+
+  /** A link's address as it is written: made whole, one to another page would have the preview's own address in it. None if it would run something. */
+  const address = (n: Tag) => {
+    const to = n.attrs.get("href") ?? ""
+    const read = to.replace(/&(?:#x([\da-f]+)|#(\d+)|(colon|tab|newline));?/gi, (_, hex, dec, name) => (name ? (/^colon$/i.test(name) ? ":" : "") : String.fromCodePoint(Math.min(hex ? parseInt(hex, 16) : Number(dec), 0x10ffff))))
+    return /^(?:javascript|data|vbscript):/i.test(read.replace(/[\s\p{C}]+/gu, "")) ? "" : quoted(to)
+  }
+  /** Rows of headings on top are the head. Elsewhere a heading beside other cells is a plain one, as in frontmatter. */
+  const table = (n: Tag): string => {
+    const rows: { head: boolean; cells: Tag[] }[] = []
+    let above = "", heads = 0
+    const look = (part: Tag, head: boolean) => {
+      for (const k of part.kids) {
+        if (typeof k === "string") continue
+        if (k.tag === "tr") rows.push({ head, cells: k.kids.filter((c) => typeof c !== "string" && /^t[dh]$/.test(c.tag)) as Tag[] })
+        else if (/^t(?:head|body|foot)$/.test(k.tag)) look(k, k.tag === "thead")
+        else if (k.tag === "caption") above += `<p>${inside(k).trim()}</p>\n`
+      }
+    }
+    look(n, false)
+    const isHead = (r: { head: boolean; cells: Tag[] }) => r.head || r.cells.every((c) => c.tag === "th")
+    while (heads < rows.length && isHead(rows[heads]!)) heads++
+    const span = (c: Tag) => ["colspan", "rowspan"].map((k) => (/^\d+$/.test(c.attrs.get(k) ?? "") ? ` ${k}="${c.attrs.get(k)}"` : "")).join("")
+    const lines = rows.map((r) => { const tag = isHead(r) ? "th" : "td"; return `<tr>${r.cells.map((c) => `<${tag}${span(c)}${CELL}>${inside(c).trim()}</${tag}>`).join("")}</tr>\n` })
+    if (!lines.some((l) => />[^<]/.test(l.trim()))) return above
+    const part = (tag: string, of: string[]) => (of.length ? `<${tag}>\n${of.join("")}</${tag}>\n` : "")
+    return `${above}<table>\n${part("thead", lines.slice(0, heads))}${part("tbody", lines.slice(heads))}</table>`
+  }
+  const inside = (n: Tag, pre = false) => n.kids.map((k) => write(k, pre)).join("")
+  const write = (n: Tag | string, pre: boolean): string => {
+    if (typeof n === "string") return n
+    const { tag, attrs } = n
+    if (GONE.test(tag) || attrs.has("hidden")) return ""
+    if (tag === "br" || tag === "hr") return `<${tag}>`
+    if (tag === "img") return quoted(attrs.get("alt") ?? "")
+    if (tag === "input") return /^checkbox$/i.test(attrs.get("type") ?? "") ? (attrs.has("checked") ? "\u2611 " : "\u2610 ") : ""
+    if (tag === "table") return table(n)
+    if (BOX.test(tag)) {
+      if (pre) return inside(n, pre) + "\n"
+      // Text right in a box is a paragraph: without the box it would run on into the next one.
+      let out = "", text = ""
+      const flush = () => { out += text.trim() ? `<p>${text.trim()}</p>\n` : text; text = "" }
+      for (const k of n.kids) { const h = write(k, pre); if (BLOCK.test(h)) { flush(); out += h } else text += h }
+      flush()
+      return out
+    }
+    const body = inside(n, pre || tag === "pre")
+    // A selection that ends at the start of a paragraph or an item has an empty one at its end.
+    if (!KEPT.test(tag) || !body.trim()) return body
+    if (tag === "a") { const to = address(n); return to ? `<a href="${to}">${body}</a>` : body }
+    if (tag === "li") return `<li>${body.replace(/^\s*([\u2610\u2611] )\s*<p>/, "<p>$1")}</li>`
+    if (tag === "ol") return `<ol${/^\d+$/.test(attrs.get("start") ?? "") ? ` start="${attrs.get("start")}"` : ""}>${body}</ol>`
+    if (tag === "pre") return `<pre${MONO}>${body.replace(/\n(<\/code>)?$/, "$1")}</pre>`
+    return `<${tag}${tag === "code" ? MONO : ""}>${body}</${tag}>`
+  }
+  return inside(root)
 }
 
 // ── a page's blocks ──────────────────────────────────────────────────────────────────────
