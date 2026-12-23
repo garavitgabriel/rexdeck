@@ -1,0 +1,13 @@
+# A package.
+[package]
+name = "atlas"
+version = "1.2.0"
+released = 2026-01-31T10:00:00Z
+"quoted key" = 'C:\temp'
+offset = -3
+about = """
+Two lines, # not a comment
+with "quotes"."""
+
+[[bin]]
+path = { dir = "src", main = true }

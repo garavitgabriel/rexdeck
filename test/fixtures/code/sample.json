@@ -1,0 +1,8 @@
+{
+  "name": "atlas",
+  "port": 8080,
+  "ratio": -1.5e3,
+  "ready": true,
+  "note": "a \"quoted\" word: and // no comment",
+  "tags": ["one", "two", null]
+}

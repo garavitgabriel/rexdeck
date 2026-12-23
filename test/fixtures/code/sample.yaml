@@ -1,0 +1,16 @@
+# A build.
+name: it's a build
+on: [push, "pull_request"]
+env: { PORT: 8080, DEBUG: false, "quoted key": 'it''s' }
+site: https://example.com/#top
+jobs:
+  test:
+    steps:
+      - run: |
+          # not a comment
+          echo "don't: stop"
+
+          exit 0
+        name: after
+      - uses: &checkout actions/checkout@v4 # pinned
+      - *checkout

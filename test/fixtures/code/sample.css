@@ -1,0 +1,17 @@
+/* A receipt,
+   on paper. */
+@import url("base.css");
+
+:root { --ink: #1a2b3c; }
+
+.receipt-2 a:hover,
+#total {
+  color: var(--ink);
+  margin: -4px 1.5em 100%;
+  content: "it's; {fine}";
+  &:hover { width: 50% !important }
+}
+
+@media (min-width: 40rem) {
+  a:focus { color: #fff }
+}
