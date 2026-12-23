@@ -10,6 +10,11 @@
 - Select with the mouse, and it is copied when you let go. One key each copies the page, the file, a code block or the path.
 - `e` edits the file in the pane. It asks before unsaved text is lost, or a file that changed on disk is overwritten.
 - Links and headings have lists of their own, and Backspace goes back.
+- `ctrl+f` finds text in the page, also while you edit, and `S` in all the files of the tree. Whole words and regular expressions work in both.
+- In a git project the tree marks what changed, `M` lists the changed files alone, and `D` shows a file's diff. It compares with the last commit, or with a branch you name.
+- `F` follows a session: a file it writes opens by itself, but not while you are using the page.
+- Pictures in a markdown page are drawn in it.
+- In a narrow pane the header names the open file beside the list too.
 
 ### Preview
 
@@ -23,7 +28,7 @@
 
 ### Config
 
-- New: `files`, for the folders to show, names to leave out, your own editor and browser commands, size limits, the preview's address and keys of your own.
+- New: `files`, for the folders to show, names to leave out, your own editor and browser commands, size limits, following, pictures in pages, what changes are compared with, the preview's address and keys of your own.
 - New: `webpane`, for where a page opens, its size and its margins.
 - `rexdeck keys` also adds `ctrl+b f`. Run it again to get the key.
 - `rexdeck doctor` names a key of your own that the files view already uses.

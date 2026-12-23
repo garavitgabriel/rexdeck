@@ -1,10 +1,13 @@
 # The files view
 
-The files view shows a project's files in a terminal pane: the tree on the left, the open file on the right. It is for reading what agents write while they work, for copying from it, for a quick edit, and for opening a page in the browser when it has to look right. It changes a file only when you edit and save it, or run a command of your own on it.
+The files view shows a project's files in a terminal pane: the tree on the left, the open file on the right. It is for reading what agents write while they work, for seeing what they changed, for finding and copying text, for a quick edit, and for opening a page in the browser when it has to look right. It changes a file only when you edit and save it, or run a command of your own on it.
 
 - [Open it](#open-it)
 - [Moving around](#moving-around)
 - [Reading](#reading)
+- [Finding text](#finding-text)
+- [What changed](#what-changed)
+- [Following a session](#following-a-session)
 - [Selecting and copying](#selecting-and-copying)
 - [Editing](#editing)
 - [Pictures and GIFs](#pictures-and-gifs)
@@ -23,6 +26,7 @@ The files view shows a project's files in a terminal pane: the tree on the left,
 | `rexdeck files` | the same, for the project of the folder you are in |
 | `rexdeck files PATH` | a folder, or a file with its folder's tree beside it |
 | `rexdeck files --recent [PATH]` | starts with the newest files in place of the tree |
+| `rexdeck files --follow [PATH]` | starts [following](#following-a-session): files open as they are written |
 
 Without a `PATH` it shows the folders in `files.roots`, if you set any. Otherwise it shows the project: the nearest folder up that has a `.git`, opened down to the folder you are in.
 
@@ -43,7 +47,7 @@ Without a `PATH` it shows the folders in `files.roots`, if you set any. Otherwis
                                │  • Move search to the nightly index
                                │  • Cut checkout from five steps to three
                                │    ◦ guest checkout first
- ↑↓ scroll · J K next file · l links · h headings · r raw · o browser · e edit · s select · c copy · ? keys  1–14 of 29
+ ↑↓ scroll · J K next file · ctrl+f find · l links · h headings · r raw · o browser · e edit · ? keys        1–14 of 29
 ```
 
 The footer shows the keys that fit, and `?` lists them all. `q` closes the view. `v` moves it: right of the pane it was opened from, then below, left, above, then a tab of its own. It opens where you left it the next time. Rex 1.0.1 opens a new split at half size for a moment in the tab on screen.
@@ -68,15 +72,15 @@ If you set several folders in `files.roots`, the first three keys leave one in p
 
 **Back.** `Backspace` or `b` returns to the file you had open before, where you left it. Files you only passed with the arrows don't count.
 
-**In a narrow pane**, under 90 columns, one side shows at a time and `w` swaps them. The header says `1/2` for the list and `2/2` for the page. A file opens with `Enter` there, not by moving onto it. `files.narrow` sets the width.
+**In a narrow pane**, under 90 columns, one side shows at a time and `w` swaps them. The header says `1/2` for the list and `2/2` for the page. Beside the list it also names the open file, because `o`, `e` and `c` work on that one. A file opens with `Enter` there, not by moving onto it. `files.narrow` sets the width.
 
 ```text
-  FILES  1/2 ~/fixtures/docs
+  FILES  1/2 ~/fixtures/docs › plan.md
 ──────────────────────────────────────────────────────
  ▾ docs
    ▸ notes
      brief.md
-     plan.md
+   ● plan.md
      sample.ts
 
 
@@ -108,6 +112,8 @@ If you set several folders in `files.roots`, the first three keys leave one in p
  w files · ↑↓ scroll · ? keys              1–15 of 31
 ```
 
+**Pictures** in a markdown page are drawn where they stand; [more on them below](#pictures-and-gifs).
+
 **HTML** is shown as text. When a page is mostly layout, a line on top says so; `o` shows it as it is meant to look. **Code** has colours and line numbers. Any other text is shown as it is. `r` switches between the page and its raw text or source.
 
 **Headings and links.** `h` lists the headings and `l` the links; `Enter` goes to one. `]` and `[` (or `n` and `p`) step through the headings. A link to a file opens here, at its heading or at the line in `cli.ts:42`. A web address opens in the browser. A link to a file that isn't there is dimmed.
@@ -115,6 +121,104 @@ If you set several folders in `files.roots`, the first three keys leave one in p
 **When the file changes on disk** it is drawn again, at the same place.
 
 **Large files.** Over 2 MB, a file is shown raw, without colours or markdown, and a line on top says so. Text over 20 MB isn't shown; `files.maxSize` changes that, up to 500. Binary files aren't shown.
+
+## Finding text
+
+**In the open page.** `ctrl+f` opens a line in the footer to type in. The matches are marked as you type, and the footer says which one you are at.
+
+```text
+  FILES  ~/shop/docs › berths.md                                                               5 lines · changed 1m ago
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ ▾ docs                        │  Berths
+   ● berths.md                 │  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+     old.md -                  │▸ The harbour has two piers.
+                               │
+                               │  The north pier is for the harbour master.
+                               │
+ find: harbour▏   ⏎ next · ⇧⏎ previous · esc ends · ⇥ to the page · alt+w whole word · alt+r regular expression  1 of 2
+```
+
+- `Enter` or `↓` goes to the next match and `shift+Enter` or `↑` to the previous one. After the last it starts again at the first.
+- `Tab` goes to the page and leaves the matches marked. There `n` goes to the next one, and `N` or `p` to the previous. `]` and `[` still go by headings.
+- `alt+w` looks for whole words only. `alt+r` takes what you type as a regular expression. The line says when either is on.
+- `Esc` ends the search.
+
+Upper and lower case are the same, until you type a capital. A regular expression that takes more than two seconds is stopped, and the footer says so.
+
+It searches the text of the file, not what is drawn. So `**bold**` can be found, stars and all; a match that isn't on the page as it is written marks its whole row. It works in the raw view, in a diff, in files over 2 MB, and while you edit, where it selects the match.
+
+**In all the files.** `S` asks for text to find in the files under the folders the tree starts at. The matches are listed in the tree's place, by file.
+
+```text
+  FILES  ~/shop › README.md                                                                    3 lines · changed 7s ago
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ “harbour”                     │▸ Harbour shop
+ 3 matches in 2 files          │  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+   docs/berths.md 2            │  Open from six.
+     3  The harbour has two pi │
+     5  …or the harbour master │
+ ● README.md 1                 │
+     1  # Harbour shop         │
+                               │
+ find in ~/shop: harbour▏   ↑↓ move · ⏎ go there · esc tree · ⇥ to the list · alt+w whole word     3 matches in 2 files
+```
+
+Move with the arrows, and each match shows in its page. `Enter` goes there. `J` and `K` go from file to file. `Esc` or `t` shows the tree again, and `R` brings the results back; they stay until the next search.
+
+It looks where the tree looks: not in dotfiles, `node_modules`, the names in `files.ignore`, or text over `files.maxSize`. It also leaves out what git ignores, binary files and linked folders. The list ends at 2,000 matches, 50 in one file.
+
+## What changed
+
+In a git project, a changed file has a mark after its name. In a pane that is wide enough, the lines added and removed are at the right. A closed folder has the number of changed files in it.
+
+| Mark | |
+|---|---|
+| `+` | new |
+| `~` | modified |
+| `-` | deleted: it is shown dimmed, where it was |
+| `→` | renamed |
+| `!` | in conflict |
+
+`M` lists only the changed files, the one written last first; `M` again shows the tree. `J` and `K` go through them. `D` shows the open file's diff in its place, and `D` again the file.
+
+```text
+  FILES  ~/shop › src/fee.ts                                                                 diff · +2 −1 · uncommitted
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ 3 changed · +3 −2             │  ── lines 1–7 ───────────────────────────────────────────────────────────────────────
+ uncommitted                   │▸ 1   - export const piers = 2
+   src/hours.ts +              │    1 + export const piers = 3
+ ● src/fee.ts ~                │  2 2
+   docs/old.md -               │  3 3   export function fee(days: number) {
+                               │  4 4     const base = 20
+                               │    5 +   if (days > 7) return base * days * 0.9
+                               │  5 6     return base * days
+                               │  6 7   }
+                               │
+ ↑↓ scroll · n p next hunk · D file · e edit there · J K next file · s select · y copy path · ? keys      hunk 1 of 1
+```
+
+- The two numbers are the line's old and new one. In a changed line, the words that changed stand out.
+- `n` and `p` go to the next and previous hunk: changes that are close together, with three lines around them.
+- `e` edits the file at the marked line (`▸`). `n`, `p` and a click mark one.
+- What you copy has no numbers and no signs.
+- Of a deleted file, what was removed shows. A binary file has no lines to compare.
+- While a diff is open, the next file you open from the list of changed files shows its diff too.
+
+**Compared with what.** The last commit, so what shows is what isn't committed. For a session that commits as it goes, name a branch or commit in `files.changes.since`, for example `main`. Then everything since that shows, and `B` in the list switches between the two.
+
+Files git ignores aren't listed, unless they were written after you opened the view. A project without a first commit has no marks: every file in it would be new.
+
+The marks are brought up to date when git does something, when the open file is written or a folder's contents change, and otherwise every 10 seconds (the list: every 5).
+
+## Following a session
+
+`F` turns following on: a file that is written or changed under the folders the tree starts at opens by itself, with the tree open down to it. The header says `following`. `F` again turns it off. `--follow` starts the view that way, and so does `files.follow`.
+
+It doesn't take a page away from you. For 5 seconds after a key or a click, and for 30 seconds on a page you opened and scrolled, the footer names the new file and waits. It also waits while you edit, select or search, or have a diff open. `Enter` or `F` opens it at once; `b` goes back to the page before.
+
+- It opens markdown, HTML and pictures. `files.followTypes` can add `code` and `text`.
+- What git ignores, `files.ignore` and dotfiles are left out. Name a folder in `files.followAlso` to follow it anyway, an output folder for example.
+- When the open file grows and you are at its end, the page goes on to the new end.
 
 ## Selecting and copying
 
@@ -145,7 +249,7 @@ Every copy goes to two clipboards: the one of the machine rexdeck runs on, and, 
                                │   7
                                │   8  This quarter has **three goals** and one rule: *ship small*. The long version
                                │      of each goal lives in [the goals page](notes/second.md).
- ctrl+s save · esc close · ⇧tab tree · ctrl+z undo                                                     line 1, column 1
+ ctrl+s save · esc close · ⇧tab tree · ctrl+z undo · ctrl+f find                                       line 1, column 1
 ```
 
 Type, click and drag as in any editor. `ctrl+s` saves (`ctrl+o` too), and `Esc` goes back to the reader. While you are in the text, every letter is text: `shift+tab` or a click goes to the tree, where `q` and the other keys work again, and `w` comes back.
@@ -166,11 +270,12 @@ PNG, JPEG, GIF, WebP, BMP, AVIF, HEIC, TIFF and ICO files are drawn in the pane,
 - **GIFs play.** `space` pauses, and `,` and `.` step a frame back or on. A very large GIF (over 250 million pixels, all frames together) shows only its first frame, and so does any animated PNG or WebP: `o` plays them in the browser.
 - **Converters.** rexdeck reads PNG, GIF and BMP itself. For the other formats, and for a PNG over 40 million pixels, it uses the first of `sips` (part of macOS), `magick` or `ffmpeg` that it finds. Without one, only the line under the picture shows. The converters have been tried on macOS only.
 - **Limit.** Pictures over 64 MB aren't drawn.
-- `i` lists the images in a markdown page, and `Enter` opens one.
+
+**In a markdown page**, a line that holds only images shows them in the page, each over its text. One takes at most 40% of the pane's height; `files.inlineImages.maxRows` sets another limit, and `"inlineImages": false` leaves the text alone. An image inside a sentence or a table stays text, and so do images from the web, SVGs and pictures outside the tree's folders. A GIF stands still there. `i` lists a page's images, and `Enter` opens one, where a GIF plays.
 
 ## A page in the browser
 
-`o` opens a markdown file as a laid-out page, an HTML file as it is, and a picture. The page loads again when its file changes, for as long as the view is open. `O` copies its address. Any other file opens with `o` in its own app. `o` uses `rex open`, so it opens on the computer you are using Rex from; `files.browser` can name another command.
+`o` opens a markdown file as a laid-out page, an HTML file as it is, and a picture. The page loads again when its file changes, for as long as the view is open. `O` copies its address. Any other file opens with `o` in its own app; when Rex won't open a file for an app on the same computer, the system's own opener does it. `o` uses `rex open`, so it opens on the computer you are using Rex from; `files.browser` can name another command.
 
 **Copying into a document.** What you copy from a markdown page takes its headings, lists, tables, code and links along, and leaves the page's look behind. `Copy page` at the top right copies all of it, and `Copy as markdown` copies the source.
 
@@ -206,11 +311,11 @@ On a Mac, a small optional program can lay the page over a Rex pane, beside the 
 - **`run`** is a shell command, started in the file's folder. `{file}` is the file's path, already quoted, so a space or a `$` in a name is safe. The footer says "done", or the first line of its error output. It has no terminal, so it can't ask you anything.
 - **`send`** is text for a Claude session. Pick one from the list, and the text is typed into its prompt, not sent. You land there to add to it and press Enter. A session that is waiting for your answer gets nothing typed.
 
-A key the view uses can't be taken: such an entry is ignored, and `rexdeck doctor` names it. The one exception is `a`: yours replaces the built-in one. Free are `f`, `m`, the digits from `2` to `9`, and most capitals and signs.
+A key the view uses can't be taken: such an entry is ignored, and `rexdeck doctor` names it. The one exception is `a`: yours replaces the built-in one. Free are `f`, `m`, the digits from `2` to `9`, about half of the capitals, and most signs.
 
 ## On a phone
 
-A phone attached to the session gets the whole view, one side at a time. Every key that is awkward there has a letter: `w` swaps the sides, `u` and `d` page up and down, `n` and `p` step through headings, `b` goes back, `x` clears the filter. Use `s` and a long press to select. A copy reaches the phone's clipboard if its terminal allows it. Pictures are drawn as blocks unless the terminal can do better.
+A phone attached to the session gets the whole view, one side at a time. Every key that is awkward there has a letter: `w` swaps the sides, `u` and `d` page up and down, `n` and `p` step through headings, `b` goes back, `x` clears the filter, `S` finds text in all the files. Use `s` and a long press to select. A copy reaches the phone's clipboard if its terminal allows it. Pictures are drawn as blocks unless the terminal can do better.
 
 The web pane doesn't show on a phone. For pages in its browser, see `files.preview.bind` [above](#a-page-in-the-browser).
 
@@ -224,6 +329,11 @@ They go in `~/.config/rexdeck/config.json`, all optional. `rexdeck doctor` check
 | `files.ignore` | `[]` | File and folder names to leave out, besides dotfiles and `node_modules`. Names, not paths or patterns. The preview refuses them too. |
 | `files.narrow` | `90` | Under this many columns one side shows at a time. `0` always shows both. |
 | `files.maxSize` | `20` | Text over this many MB isn't shown. 500 is the most it can be. |
+| `files.follow` | `false` | Start following: a file that is written opens by itself. |
+| `files.followTypes` | `["markdown", "html", "pictures"]` | What following opens. `code` and `text` are the other two. |
+| `files.followAlso` | `[]` | Names of folders to follow although git, `files.ignore` or a dot in front leaves them out. |
+| `files.inlineImages.maxRows` | 40% of the pane | The most rows a picture in a markdown page takes. `false` in place of `files.inlineImages` shows no pictures in pages. |
+| `files.changes.since` | none | A branch or commit to compare the changed files with. Without it: the last commit. |
 | `files.editor` | none | Command `e` runs in a new pane, for example `nvim {file}`. Without it `e` edits in the view. |
 | `files.browser` | `rex open` | Command `o` opens a page with. `{url}` is the page's address. |
 | `files.preview.bind` | `127.0.0.1` | Address the preview listens on. |
@@ -269,11 +379,22 @@ In the order of the view's own `?` list.
 | `h` | The page's headings. |
 | `i` | The images in a markdown page. |
 | `]` `[` / `n` `p` | Next and previous heading. |
+| `ctrl+f` | Find in the open page, or in the text you edit. |
+| find `Enter` `shift+Enter` | The next and previous match (`↓` and `↑` too). In the search of all files, `Enter` goes to the match and the arrows move in the list. |
+| find `alt+w` `alt+r` | Whole words only; a regular expression. |
+| find `Tab` | Go to the page, or to the list, and keep the matches. |
+| find `Esc` | End the search. |
+| `n` `N` | While matches are marked: the next and previous one. `p` goes back too. |
+| `S` | Find in all the files of the tree. `ctrl+shift+f` does it too, where the terminal tells it from `ctrl+f`. |
+| `R` | The results of that search again, or the tree. |
+| `M` | The changed files alone, or the tree again. |
+| `B` | In the changed files: compare with the last commit, or with `files.changes.since`. |
+| `D` | The open file's diff, or the file again. In a diff `n` and `p` go from hunk to hunk. |
 | `Backspace` / `b` | Back to the file that was open before. |
 | `+` `-` `0` `1` | On a picture, in the reader: larger, smaller, all of it, its real size. The arrows and the scrolling keys move one that is larger than the pane. |
 | `space` `,` `.` | On a GIF, in the reader: pause or play; a frame back or on. `space` works from the tree too. |
 | `r` | Rendered or raw. A web page: its text or its source. A picture: its details. |
-| `o` | Open a markdown, HTML or image file in the browser, any other file in its own app. |
+| `o` | Open a markdown, HTML or image file in the browser, any other file in its own app (with the system's opener when Rex won't, on the same computer). |
 | `O` | Copy the address of that page. It works for any file in these folders. |
 | `e` | Edit the file, here or in the editor `files.editor` names. |
 | `E` | Edit the file here, also when `files.editor` is set. |
@@ -289,10 +410,11 @@ In the order of the view's own `?` list.
 | editing `ctrl+u` `ctrl+k` | Delete to the start or the end of the line. |
 | editing `Tab` | Indent, as the file does. |
 | editing `shift+tab` | Go to the tree; `w` comes back. |
-| `t` | The tree, or the newest markdown, HTML and image files. |
+| `t` | The tree, or the newest markdown, HTML and image files. From the results or the changed files: the tree. |
+| `F` | Follow: open files as they are written; again to stop. When one waits, `F` or `Enter` opens it. |
 | drag | Reader: select text, copied when you let go. A double click takes the word, a triple click the line. |
 | `a` | Select the whole page and copy it. A key of your own on `a` comes first. |
-| `Esc` | Clear the selection. Without one: clear the filter, or go back to the tree. |
+| `Esc` | Clear the selection. Without one: end the search in the page, clear the filter, or go back to the tree. |
 | `s` | Select mode: the mouse is the terminal's. `s`, `q` or `Esc` leaves. |
 | `c` | Copy the whole file. Of a picture: its path. |
 | `C` | Copy one of the page's code blocks. |
