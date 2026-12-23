@@ -141,6 +141,8 @@ try {
   ok("so is an ignored one", lines(await fileDiff(at("out/report.md"))).map(line), [". 1 +ignored"])
   ok("a binary file, changed or untracked", [await fileDiff(at("pic.bin")), await fileDiff(at("notes/data.bin"))], [{ binary: true }, { binary: true }])
   ok("a deleted file, whose folder is gone too, is all removals", lines(await fileDiff(at("src/deep/gone.ts"))).map((l) => l.kind + l.oldLine), Array.from({ length: 10 }, (_, i) => `remove${i + 1}`))
+  put(at("src/deep"), "now a file\n")
+  ok("also when a file is now where that folder was", lines(await fileDiff(at("src/deep/gone.ts"))).length, 10)
   const moved = await fileDiff(at("new name.md"))
   ok("a renamed file is compared with what it was", ["from" in moved && moved.from, lines(moved).filter((l) => l.kind !== "context").map(line)], [at("old name.md"), [". 11 +one more"]])
   ok("a conflicted file shows the marks in it", lines(await fileDiff(at("clash.txt"))).map(line), [". 1 +<<<<<<< HEAD", "1 2  ours", ". 3 +=======", ". 4 +theirs", ". 5 +>>>>>>> other"])

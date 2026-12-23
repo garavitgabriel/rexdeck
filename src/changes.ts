@@ -242,13 +242,15 @@ export const since = (root: string, ref: string, opts: { after?: number; ignore?
   read(root, ref === "session" ? "HEAD" : ref, opts.after, opts.ignore)
 
 // ── one file's diff ──
+/** Undefined when it isn't there, also when a file is now where its folder was, for which throwIfNoEntry still throws. */
+const onDisk = (path: string, look: typeof lstatSync | typeof statSync = lstatSync) => { try { return look(path) } catch { return undefined } }
 /** A file on disk against HEAD, or `ref`. `context` is how many lines are kept around a change (3). A renamed file is
  *  compared with what it was; a file git doesn't have, ignored or not, is all additions. */
 export async function fileDiff(path: string, opts: { ref?: string; context?: number } = {}): Promise<FileDiff> {
-  const file = resolve(path), here = lstatSync(file, { throwIfNoEntry: false })
+  const file = resolve(path), here = onDisk(file)
   if (here?.isDirectory()) return { error: "a folder has no diff" }
   let dir = dirname(file) // a deleted file's folder may be gone too
-  while (dir !== dirname(dir) && !statSync(dir, { throwIfNoEntry: false })?.isDirectory()) dir = dirname(dir)
+  while (dir !== dirname(dir) && !onDisk(dir, statSync)?.isDirectory()) dir = dirname(dir)
   const place = await placeOf(dir)
   if (!place.git) return { error: place.error ?? "not in a git project" }
   const { top, prefix } = place, name = prefix + relative(dir, file), base = await baseOf(top, opts.ref ?? "HEAD")
