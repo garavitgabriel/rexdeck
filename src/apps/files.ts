@@ -12,8 +12,9 @@
 // text is shown as it is. o opens a markdown or HTML file as a page in the browser (src/preview.ts serves it, from the
 // first o or O until this view closes) and any other file in its own app; O copies the page's address. e opens the file
 // in your editor in a new pane.
-// l and h list a page's links and headings; Backspace goes back to the file before. s lets go of the mouse and hides the
-// tree, so the terminal's own selection works on the page; c copies the file, C one of the page's code blocks. Your own
+// l and h list a page's links and headings; Backspace goes back to the file before. A drag over the page selects text and
+// copies it when you let go (src/selection.ts has what is copied), a does both to the whole page; c copies the file, C one
+// of the page's code blocks. s lets go of the mouse and hides the tree, so the terminal's own selection works. Your own
 // keys come from config.json → files.commands: a shell command on the open file, or text for a Claude session you pick.
 // The open file is checked once a second by path (time, size, inode), so a save that replaces the file
 // is seen too. `--open FILE` is what v passes to the copy it starts, so the same file is open there.
@@ -31,6 +32,7 @@ import { anchorOf, headings, links, type Heading, type Link } from "../md-outlin
 import { moveSelf, paneCwd } from "../place.ts"
 import { startPreview, type Preview } from "../preview.ts"
 import { recentFiles, type RecentFile } from "../recent.ts"
+import { amount, goesOn, kept, lineAt, same, shown, startOf, textOf, union, wordAt, type Pos, type Range, type Span } from "../selection.ts"
 
 // tui reads a plain number as a 256-palette index; truecolor must be "#rrggbb".
 const hex = (n: number) => `#${n.toString(16).padStart(6, "0")}` as `#${string}`
@@ -319,19 +321,19 @@ function measure(all: string, from: number, end: number, room: number) {
   return { to, width, cut, digits }
 }
 
-/** Text in rows of at most `w` columns, each as full as it gets. A word of up to `keep` columns that doesn't fit goes to
+/** Text in rows of at most `w` columns, each as full as it gets; every row but the first says how it goes on. A word of up to `keep` columns that doesn't fit goes to
  *  the next row whole. A longer one, a path or a URL, is cut after a / - _ or .; one without any goes to the next row
  *  too, and is cut at the edge only when it is wider than a row. */
 function fill(spans: Line, w: number, keep = Math.min(16, Math.floor(w / 3))): Line[] {
   const all = spans.map((s) => s.text).join(""), starts: number[] = [], rows: Line[] = []
   spans.reduce((n, s) => { starts.push(n); return n + s.text.length }, 0)
-  let row: Line = [], used = 0, p = 0
+  let row: Span[] = [], used = 0, p = 0, join: string | undefined
   const add = (from: number, to: number) => {
     while (from < to) {
       while (p + 1 < spans.length && starts[p + 1]! <= from) p++
       const end = Math.min(to, starts[p + 1] ?? all.length), style = spans[p]!.style, last = row.at(-1)
       if (last?.style === style) last.text += all.slice(from, end)
-      else row.push({ text: all.slice(from, end), style })
+      else row.push({ text: all.slice(from, end), style, ...(row.length || join === undefined ? {} : { join }) })
       from = end
     }
   }
@@ -351,7 +353,7 @@ function fill(spans: Line, w: number, keep = Math.min(16, Math.floor(w / 3))): L
       if (to === at && !used) to = clusterEnd(clusterAt(all, at)) // a character wider than the row
       if (to > at) { add(at - space, to); used += space + measure(all, at, to, Infinity).width }
       at = to
-      if (at < end) { rows.push(row); row = []; used = 0 }
+      if (at < end) { rows.push(row); row = []; used = 0; join = at === m.index ? " " : "" }
     }
   }
   if (row.length || !rows.length) rows.push(row)
@@ -412,12 +414,17 @@ function pageRows(frame: Frame, d: Doc, w: number, at: number[]): Line[] {
       widths[widest]!--
     }
     const line = (style: number): Line => [{ text: widths.map((n) => "─".repeat(n)).join("─┼─"), style }]
-    const drawn = cells.map((r) => {
+    const drawn = cells.map((r, i) => {
       const wrapped = r.map((c, x) => c.flatMap((l) => fill(l, widths[x]!, widths[x]!))), height = Math.max(...wrapped.map((c) => c.length))
-      return Array.from({ length: height }, (_, y): Line => wrapped.flatMap((c, x): Line => {
-        const row = c[y] ?? [], pad = widths[x]! - widthOf(row.map((s) => s.text).join(""))
-        return [...(x ? [{ text: " │ ", style: faint }] : []), ...row, ...(x < count - 1 && pad > 0 ? [gapOf(pad)] : [])]
-      }))
+      return Array.from({ length: height }, (_, y): Line => {
+        const row = wrapped.flatMap((c, x): Line => {
+          // A cell's rows stand beside the other cells': only the row as a whole can be put back together.
+          const row = (c[y] ?? []).map(({ text, style }) => ({ text, style })), pad = widths[x]! - widthOf(row.map((s) => s.text).join(""))
+          return [...(x ? [{ text: " │ ", style: faint }] : []), ...row, ...(x < count - 1 && pad > 0 ? [gapOf(pad)] : [])]
+        })
+        const whole: Span = { text: "", style: blank, whole: { at: y, rows: height, text: said[i]!.map((c) => c.join(" ")).join(" │ ") } }
+        return height > 1 ? [whole, ...row] : row
+      })
     })
     // Rows that take several lines need a line between them to be told apart.
     const tall = drawn.slice(1).some((r) => r.length > 1)
@@ -426,10 +433,10 @@ function pageRows(frame: Frame, d: Doc, w: number, at: number[]): Line[] {
 
   /** Code between its characters, two columns in; a row that goes on from the one before starts with ↪. */
   const codeBlock = (lines: string[], w: number): Line[] => lines.flatMap((l) => {
-    const t = l.replace(/\t/g, "  "), rows: Line[] = []
+    const t = shown(l), rows: Span[][] = []
     for (let from = 0; from < t.length || !rows.length;) {
       const to = Math.max(measure(t, from, t.length, w - 2).to, from < t.length ? clusterEnd(clusterAt(t, from)) : 0)
-      rows.push([from ? { text: "↪ ", style: faint } : gapOf(2), { text: t.slice(from, to), style: code }])
+      rows.push([from ? { text: "↪ ", style: faint } : gapOf(2), { text: t.slice(from, to), style: code, src: kept(l).slice(from, to), join: from ? "" : "\n" }])
       from = to
     }
     return rows
@@ -480,7 +487,7 @@ function lay(frame: Frame, d: Doc, w: number, at: number[]): Line[] {
   const note = (t: string): Line => [{ text: truncate(t, w), style: s(C.faint) }]
   if (d.say) return wrap(d.say, w).map((t) => [{ text: t, style: s(C.sub) }])
   if (!d.source.trim()) return [note("(empty file)")]
-  const plain = (source: string, at?: number[]): Line[] => plainRows(source, w, at).map((t) => [{ text: t, style: s(C.text) }])
+  const plain = (source: string, at?: number[]): Line[] => plainRows(source, w, s(C.text), at)
   if (d.raw || d.kind === "text") return plain(d.source, at)
   if (d.kind === "code") return codeRows(d, w, s, at)
   if (!d.body.trim()) return [note(d.kind === "html" ? "This page has no text of its own: o opens it, r shows its source." : "(only frontmatter: r shows it)")]
@@ -496,11 +503,16 @@ function lay(frame: Frame, d: Doc, w: number, at: number[]): Line[] {
 }
 
 /** Text as it is: a line that fits is untouched, a longer one wraps under its own indent. */
-function plainRows(source: string, w: number, at: number[] = []): string[] {
+function plainRows(source: string, w: number, style: number, at: number[] = []): Line[] {
   let row = 0
   return source.replace(/\n$/, "").split("\n").flatMap((l0, n) => {
-    const l = l0.replace(/\t/g, "  "), indent = l.match(/^ */)![0].slice(0, Math.floor(w / 2))
-    const rows = widthOf(l) <= w ? [l] : wrap(l.trimStart(), w - indent.length).map((x) => indent + x)
+    const l = shown(l0), src = kept(l0), indent = l.match(/^ */)![0].slice(0, Math.floor(w / 2))
+    let end = 0
+    const rows = widthOf(l) <= w ? [[{ text: l, style, src }]] : wrap(l.trimStart(), w - indent.length).map((x, i): Span[] => {
+      const from = i ? Math.max(end, l.indexOf(x, end)) : l.length - l.trimStart().length, join = src.slice(end, from)
+      end = from + x.length
+      return [{ text: indent, style, ...(i ? {} : { src: src.slice(0, indent.length) }) }, { text: x, style, src: src.slice(from, end), ...(i ? { join } : {}) }]
+    })
     at[n] = row
     row += rows.length
     return rows
@@ -509,26 +521,29 @@ function plainRows(source: string, w: number, at: number[] = []): string[] {
 
 /** Code in its colours, with a line number on the first row of each source line. A long line breaks between characters. */
 function codeRows(d: Doc, w: number, s: (fg: number) => number, at: number[]): Line[] {
-  const src = highlight(d.source.replace(/\n$/, "").replace(/\t/g, "  "), langOf(d.path))
+  const source = d.source.replace(/\n$/, ""), src = highlight(shown(source), langOf(d.path)), tabs = kept(source).split("\n")
   const digits = String(src.length).length, room = Math.max(1, w - digits - 2)
   const out: Line[] = []
   src.forEach((tokens, n) => {
     at[n] = out.length
-    let row: Line = [{ text: String(n + 1).padStart(digits) + "  ", style: s(C.faint) }], used = 0
+    // The empty piece is where the text starts: the number, or the gap under it, isn't copied.
+    const start = (join: string): Span => ({ text: "", style: s(C.text), join })
+    let row: Span[] = [{ text: String(n + 1).padStart(digits) + "  ", style: s(C.faint) }, start("\n")], used = 0, before = 0
     for (const { text, kind } of tokens) {
-      const style = s(SYNTAX[kind])
+      const style = s(SYNTAX[kind]), part = (from: number, to?: number): Span => ({ text: text.slice(from, to), style, src: tabs[n]!.slice(before, before + text.length).slice(from, to) })
       let from = 0
       for (let i = 0; i < text.length;) {
         const c = clusterAt(text, i)
         if (used + clusterWidth(c) > room && used > 0) {
-          if (i > from) row.push({ text: text.slice(from, i), style })
+          if (i > from) row.push(part(from, i))
           out.push(row)
-          row = [{ text: " ".repeat(digits + 2), style: s(C.faint) }]; used = 0; from = i
+          row = [{ text: " ".repeat(digits + 2), style: s(C.faint) }, start("")]; used = 0; from = i
         }
         used += clusterWidth(c)
         i = clusterEnd(c)
       }
-      if (from < text.length) row.push({ text: text.slice(from), style })
+      if (from < text.length) row.push(part(from))
+      before += text.length
     }
     out.push(row)
   })
@@ -550,6 +565,14 @@ const state = {
   doc: undefined as Doc | undefined, focus: "tree" as "tree" | "reader", narrow: false,
   /** Select mode: the mouse is the terminal's, only the page shows, and nothing is drawn until a key is pressed. */
   select: false,
+  /** The selected text, by its place in the page as it is laid out, so scrolling leaves it where it is. */
+  sel: undefined as Range | undefined,
+  /** The button is down since `from`, with the pointer now at x, y. `by` makes a cell a word or a line after a double or triple click. */
+  drag: undefined as undefined | { from: Pos; x: number; y: number; by?: typeof wordAt },
+  /** The last press on the page, to know a double and a triple click by. */
+  press: { at: { row: -1, col: -1 }, time: 0, count: 0 },
+  /** The heading n or p just went to, by its file and line, while its row is in colour. */
+  lit: undefined as undefined | { doc: Doc; line: number },
   /** The row the cursor is on, by key, so rows that come and go above it don't move it; and its last index. */
   cur: keyOf(0, ROOTS[0]!), idx: 0, treeTop: 0, follow: true,
   /** The left pane shows the newest files, not the tree; `other` is the cursor of the one not shown. */
@@ -621,6 +644,7 @@ function view(frame: Frame) {
   const keys = state.select ? ["select mode · s or esc to leave", "↑↓ scroll"]
     : state.typing ? [state.recent ? "file name, in this list" : "file name, in the folders opened so far", "↑↓ move", "⏎ open", "esc clears"]
     : state.focus === "tree" ? ["↑↓ move", "⏎ open", ...(state.recent ? [] : ["← collapse"]), "/ filter", ...(state.filter ? ["x clears it"] : []), "w reader", other, ...mine, "v move", "q close", "? keys"]
+    : state.sel && state.body.rows ? [...(OWN.has("a") ? [] : ["a whole page"]), "c copy the file", "↑↓ scroll", "w tree", "? keys", "esc deselects"]
     : ["↑↓ scroll", ...mine, ...(d && d.kind !== "text" ? [`r ${d.raw ? "rendered" : "raw"}`] : []),
       ...(d ? [`o ${isPage(d) ? "browser" : "its app"}`, "e edit", "s select", "c copy", ...(page && codeBlocks(d).length ? ["C copy code"] : []), "y copy path"] : []), `w ${state.recent ? "list" : "tree"}`, other, "g G ends", "v move", "q close", "? keys"]
   const top = Math.min(d?.offset ?? 0, maxTop())
@@ -671,15 +695,16 @@ function drawTree(frame: Frame, s: Style) {
 }
 
 function drawReader(frame: Frame, s: Style) {
-  const b = state.body
-  const area = { x: b.x + (state.select ? 0 : 2), y: b.y, columns: Math.max(1, b.columns - 4), rows: b.rows }
+  const b = state.body, area = pageArea()
   if (!state.doc) {
     state.total = 0
     text(frame, area.x, area.y, truncate("Pick a file on the left: ↑↓ then ⏎.", area.columns), s(C.faint))
     return
   }
-  const lines = layout(frame, state.doc, area.columns)
+  const was = laid, lines = layout(frame, state.doc, area.columns)
   state.total = lines.length
+  // Laid out again: a selection stays when the same text is still there, as when a line is added at the end.
+  if (laid !== was && !(state.sel && laid.path === was.path && textOf(lines, state.sel) === textOf(was.lines, state.sel))) state.sel = state.drag = undefined
   land(state.doc)
   // The offset itself is left alone: a file caught half-written, or gone for a moment, comes back where you were.
   const top = Math.min(state.doc.offset, maxTop())
@@ -690,10 +715,33 @@ function drawReader(frame: Frame, s: Style) {
     return
   }
   drawLines(frame, area, lines, top)
+  if (state.lit?.doc === state.doc) {
+    const row = rowOf(state.lit.line)
+    for (let r = row; r === row || goesOn(lines[r]); r++) restyle(frame, area, r - top, 0, Infinity, s(C.bg, C.accent, { bold: true }))
+  }
+  if (state.sel) {
+    const { from, to } = state.sel, reversed = s(C.text, C.bg, { inverse: true })
+    for (let r = Math.max(top, from.row); r <= Math.min(to.row, top + area.rows - 1, lines.length - 1); r++) {
+      restyle(frame, area, r - top, Math.max(startOf(lines[r]), r === from.row ? from.col : 0), r === to.row ? to.col : Infinity, reversed)
+    }
+  }
   const y = state.doc.mark < 0 ? -1 : b.y + rowOf(state.doc.mark) - top
   if (y >= b.y && y < b.y + b.rows) text(frame, b.x, y, "▸", s(C.badge, C.bg, { bold: true }))
 }
 const maxTop = () => Math.max(0, state.total - state.body.rows)
+/** Where the page's rows are drawn: the reader without its margins. */
+const pageArea = (): Rect => { const b = state.body; return { x: b.x + (state.select ? 0 : 2), y: b.y, columns: Math.max(1, b.columns - 4), rows: b.rows } }
+
+/** Give the cells of one row, from column `a` to column `b`, another style. */
+function restyle(frame: Frame, area: Rect, y: number, a: number, b: number, style: number) {
+  if (y < 0 || y >= area.rows) return
+  const { styles, widths, columns } = frame.cells, row = (area.y + y) * columns + area.x
+  let from = row + a, to = row + Math.min(b, area.columns - 1)
+  if (from > to) return
+  if (a > 0 && !widths[from]) from-- // the second half of a wide character: all of it
+  if (to < row + area.columns - 1 && !widths[to + 1]) to++
+  styles.fill(style, from, to + 1)
+}
 
 /** Make the jumps asked for since the last frame. Only here is it known which row a line is on. */
 function land(d: Doc) {
@@ -703,10 +751,17 @@ function land(d: Doc) {
   const go = (line: number) => { d.mark = line; d.offset = Math.min(rowOf(line), maxTop()) }
   if (jump >= 0) go(jump)
   if (!step) return
-  const heads = outline(d).heads, here = d.mark >= 0 ? rowOf(d.mark) : Math.min(d.offset, maxTop())
+  // On a page that fits, no row is "where you are" until a heading is marked: n starts at the first one.
+  const heads = outline(d).heads, here = d.mark >= 0 ? rowOf(d.mark) : maxTop() ? Math.min(d.offset, maxTop()) : -1
   const i = step > 0 ? heads.findIndex((h) => rowOf(h.line) > here) : heads.findLastIndex((h) => rowOf(h.line) < here)
   if (i < 0) say(!heads.length ? "no headings here" : step > 0 ? "no heading after this one" : "no heading before this one")
-  else go(heads[clamp(i + step - Math.sign(step), 0, heads.length - 1)]!.line)
+  else {
+    const to = clamp(i + step - Math.sign(step), 0, heads.length - 1), h = heads[to]!, lit = { doc: d, line: h.line }
+    go(h.line)
+    say(`heading ${to + 1} of ${heads.length}: ${h.text || "(no text)"}`)
+    state.lit = lit
+    setTimeout(() => { if (state.lit === lit) { state.lit = undefined; if (!state.select) app.redraw() } }, 2000)
+  }
 }
 
 const KEYS: [string, string][] = [
@@ -727,7 +782,10 @@ const KEYS: [string, string][] = [
   ["O", "copy the address of that page (of any file in these folders)"],
   ["e", "edit the file in your editor (files.editor, $VISUAL or $EDITOR), in a new pane"],
   ["t", "the tree, or the newest markdown and HTML files in its folders"],
-  ["s", "select mode: only the page shows and the terminal has the mouse, so a drag (a long press on a phone) selects its text; s or esc leaves"],
+  ["drag", "in the reader: select text, copied when you let go; past the edge it scrolls. A double click takes the word, a triple click the line"],
+  ...(OWN.has("a") ? [] : [["a", "select the whole page and copy it as it is shown"] as [string, string]]),
+  ["esc", "clear the selection (without one: back to the tree)"],
+  ["s", "select mode: only the page shows and the terminal has the mouse, so its own selection works (a long press on a phone); s or esc leaves"],
   ["c", "copy the whole file, as it is on disk"],
   ["C", "copy one of the page's code blocks: ⏎ copies the one you choose"],
   ["y", "copy the open file's path"],
@@ -777,13 +835,14 @@ const listBox = (main: Rect): Rect => { const top = state.list?.sub ? 3 : 2; ret
 const say = (m: string, ms = 4000) => { state.flash = m; state.flashEnd = Date.now() + ms }
 function flash(m: string, ms?: number) { say(m, ms); app.redraw() }
 
-/** Put text on the clipboard (macOS, Wayland or X), else ask the terminal to. pbcopy reads its input in the locale's
- *  encoding, and a view opened by a ctrl+b key may have none: without UTF-8 an "é" would arrive as two other letters. */
+/** Put text on two clipboards: the terminal's (OSC 52), which is the one of whoever is attached, from a phone or a laptop
+ *  too, and this machine's (macOS, Wayland or X). pbcopy reads its input in the locale's encoding, and a view opened by a
+ *  ctrl+b key may have none: without UTF-8 an "é" would arrive as two other letters. */
 function copyText(t: string | Buffer, frame: Frame) {
+  frame.copy(t.toString()) // first: where both are one clipboard, the exact bytes come last
   for (const [cmd, args] of [["pbcopy", []], ["/usr/bin/pbcopy", []], ["wl-copy", []], ["xclip", ["-selection", "clipboard"]]] as [string, string[]][]) {
     try { execFileSync(cmd, args, { input: t, stdio: ["pipe", "ignore", "ignore"], timeout: 5000, env: { ...process.env, LC_ALL: "en_US.UTF-8" } }); return } catch {}
   }
-  frame.copy(t.toString())
 }
 const linesOf = (t: string) => { const n = t ? t.replace(/\n$/, "").split("\n").length : 0; return `${n} line${n === 1 ? "" : "s"}` }
 
@@ -813,10 +872,88 @@ function listCode(frame: Frame) {
   }))
 }
 
+// ── selecting ────────────────────────────────────────────────────────────────────────────
+/** Copy what is selected and say how much it was. A selection without any text in it goes. */
+function copySelection(frame: Frame) {
+  const text = state.sel ? textOf(laid.lines, state.sel) : ""
+  if (!text.trim()) { state.sel = undefined; return }
+  copyText(text, frame)
+  flash(`copied ${amount(laid.lines, state.sel!)}`)
+}
+
+/** a: the whole page, as it is shown. */
+function selectAll(frame: Frame) {
+  const d = state.doc
+  if (!d) return flash("no file is open")
+  if (d.say) return flash("nothing copied: this file isn't shown")
+  if (!d.source.trim()) return flash("nothing copied: this file is empty")
+  state.focus = "reader"
+  const lines = layout(frame, d, Math.max(1, (state.narrow ? MAIN : state.body).columns - 4))
+  state.sel = { from: { row: 0, col: 0 }, to: { row: lines.length - 1, col: Infinity } }
+  copySelection(frame)
+}
+
+/** The cell of the page under the pointer, or the nearest one. Under the page's last row it is one past the text. */
+function cellAt(x: number, y: number): Pos {
+  const a = pageArea(), row = Math.min(state.doc?.offset ?? 0, maxTop()) + clamp(y - a.y, 0, a.rows - 1)
+  return row < state.total ? { row, col: clamp(x - a.x, 0, a.columns - 1) } : { row: state.total, col: 0 }
+}
+
+/** A press on the page: a new selection starts here. The second one on the same cell takes the word, the third the line. */
+function pressPage(x: number, y: number) {
+  state.sel = state.drag = undefined
+  if (!state.doc || state.doc.say) return
+  const at = cellAt(x, y), last = state.press, time = Date.now()
+  const count = same(at, last.at) && time - last.time < 500 ? last.count % 3 + 1 : 1
+  state.press = { at, time, count }
+  state.drag = { from: at, x, y, by: count === 1 ? undefined : count === 2 ? wordAt : lineAt }
+  extend()
+}
+
+/** Select from where the button went down to where the pointer is. */
+function extend() {
+  const d = state.drag!, to = cellAt(d.x, d.y), by = d.by ?? ((_: Line[], p: Pos): Range => ({ from: p, to: p }))
+  const a = by(laid.lines, d.from), b = by(laid.lines, to)
+  state.sel = !d.by && same(d.from, to) ? undefined : a && b ? union(a, b) : a ?? b
+}
+
+let rolling: NodeJS.Timeout | undefined
+/** While the pointer is held above or under the page, scroll that way, a row at a time. The terminal says nothing while
+ *  it doesn't move, so this keeps its own time. */
+function roll() {
+  const d = state.drag, b = state.body, n = !d || state.select ? 0 : d.y < b.y ? -1 : d.y >= b.y + b.rows ? 1 : 0
+  if (!n) { clearInterval(rolling); rolling = undefined; return }
+  rolling ??= setInterval(roll, 40)
+  const from = Math.min(state.doc?.offset ?? 0, maxTop())
+  if (from + n < 0 || from + n > maxTop()) return
+  scrollBy(n)
+  extend()
+  app.redraw()
+}
+
+/** The mouse while the button is down on the page: a drag, or the button let go. */
+function dragPage(m: NonNullable<Key["mouse"]>, frame: Frame): boolean {
+  const d = state.drag!
+  if (m.button !== "left" && m.button !== "none") return false
+  if (m.action === "drag" || m.action === "release") { d.x = m.x; d.y = m.y; extend() }
+  if (m.action === "drag") { if (!rolling) roll(); return true }
+  // A move without a button means it was let go where the terminal couldn't tell.
+  state.drag = undefined
+  roll()
+  copySelection(frame)
+  return true
+}
+
+// tui asks for every move of the mouse (1003). A terminal that only knows clicks (1000) gets that first; tui's own
+// "mouse off" ends both.
+const askForClicks = () => { if (process.stdout.isTTY && process.env.TERM?.toLowerCase() !== "dumb") process.stdout.write("\x1b[?1000h") }
+
 /** s: hand the mouse to the terminal and show the page alone, or take it back. */
 function selectMode(on: boolean) {
   if (on && !state.doc) return flash("no file is open")
   state.select = on
+  state.sel = state.drag = undefined
+  if (!on) askForClicks()
   if (on) { state.focus = "reader"; state.flash = "" } else if (state.doc) load(state.doc)
 }
 
@@ -1143,16 +1280,19 @@ function listKey(l: NonNullable<typeof state.list>, key: Key, ch: string): boole
 }
 
 const inside = (r: Rect, x: number, y: number) => x >= r.x && x < r.x + r.columns && y >= r.y && y < r.y + r.rows
-function mouse(m: NonNullable<Key["mouse"]>): boolean {
+function mouse(m: NonNullable<Key["mouse"]>, frame: Frame): boolean {
   const turn = m.action === "scroll-up" ? -3 : m.action === "scroll-down" ? 3 : 0
   if (turn) {
-    if (inside(state.body, m.x, m.y)) scrollBy(turn)
+    if (state.drag) { scrollBy(turn); Object.assign(state.drag, { x: m.x, y: m.y }); extend() }
+    else if (inside(state.body, m.x, m.y)) scrollBy(turn)
     else if (inside(state.tree, m.x, m.y)) state.treeTop += turn // clamped when drawn; the cursor stays where it is
     else return false
     return true
   }
+  if (state.drag && m.action !== "press") return dragPage(m, frame)
   if (m.action !== "press" || m.button !== "left") return false
-  if (inside(state.body, m.x, m.y)) { state.focus = "reader"; state.typing = false; return true }
+  state.drag = undefined
+  if (inside(state.body, m.x, m.y)) { state.focus = "reader"; state.typing = false; pressPage(m.x, m.y); return true }
   if (!inside(state.tree, m.x, m.y)) return false
   state.focus = "tree"
   const all = rows(), i = state.treeTop + m.y - state.tree.y
@@ -1168,9 +1308,10 @@ const first = opt("--open")[0] ?? (TARGET && !isDir(TARGET) ? TARGET : "")
 if (first) { openFile(expand(first)); reveal(expand(first)); state.focus = "reader" }
 if (argv().includes("--recent")) showRecent(true)
 
+askForClicks()
 const app = runApp({
   view,
-  mouse: { motion: false },
+  mouse: { motion: true },
   keys: (key, frame) => {
     const is = (k: string) => matchesShortcut(key, k)
     const ch = key.name === "char" && !key.ctrl && !key.alt ? key.text : ""
@@ -1187,7 +1328,7 @@ const app = runApp({
       if (ch === "s" || ch === "q" || is("escape")) { selectMode(false); return true }
       return scrollKey(key, ch)
     }
-    if (key.mouse) return mouse(key.mouse)
+    if (key.mouse) return mouse(key.mouse, frame)
     if (state.typing) {
       if (is("escape")) clearFilter()
       else if (is("enter")) { activate(selected(), "enter"); state.typing = false }
@@ -1211,7 +1352,8 @@ const app = runApp({
     if (ch === "/") { state.focus = "tree"; state.typing = true; state.follow = true; return true }
     if (ch === "x") { if (state.filter) clearFilter(); else flash("no filter to clear"); return true }
     if (is("escape")) {
-      if (state.filter) clearFilter()
+      if (state.sel && state.body.rows) state.sel = state.drag = undefined
+      else if (state.filter) clearFilter()
       else if (state.focus === "reader") state.focus = "tree"
       else return false
       return true
@@ -1229,6 +1371,7 @@ const app = runApp({
     if (ch === "[" || ch === "p") { stepHeading(-1); return true }
     if (is("backspace") || ch === "b") { goBack(); return true }
     if (OWN.has(ch)) { runOwn(ch, OWN.get(ch)!); return true }
+    if (ch === "a") { selectAll(frame); return true } // not one of FILES_KEYS: your own a comes first
     if (ch === "o") { void openOutside(); return true }
     if (ch === "O") { void copyUrl(frame); return true }
     if (ch === "e") { edit(); return true }

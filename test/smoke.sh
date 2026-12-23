@@ -239,6 +239,42 @@ const checks = {
     const frames = readFileSync(sent, "utf8").split("\x1b[?2026h").length - 1
     need(frames === 1, `drawn ${frames} times`)
   },
+  /** Where a text is, as a mouse sequence counts: its first cell, or with "end" its last one, "column;row" from 1. */
+  at(file, text, end) {
+    const all = lines(file), y = all.findIndex((l) => l.includes(text))
+    if (y < 0) throw new Error(`no "${text}" on the screen`)
+    console.log(`${all[y].indexOf(text) + (end ? text.length : 1)};${y + 1}`)
+  },
+  /** The rows from the one with `first` on, `count` of them, without the tree and the margin; all to the page's end without a count. */
+  rows(file, first, count) { console.log(body(file, first).slice(0, count ? Number(count) : undefined).join("\n").trimEnd()) },
+  /** What is in reverse video, a line for each row: where it starts, then its text. */
+  reversed(file) { for (const r of reversed(file)) console.log(`${r.x};${r.y} ${r.text}`) },
+  /** The same text is in reverse video in both, `up` rows higher in the second. */
+  scrolled(before, after, up) {
+    const [a, b] = [before, after].map(reversed)
+    need(a.length > 0 && a.every((r) => r.text.trim()), "nothing in reverse video")
+    need(JSON.stringify(b) === JSON.stringify(a.map((r) => ({ ...r, y: r.y - Number(up) }))), `then ${JSON.stringify(b)}, from ${JSON.stringify(a)}`)
+  },
+  /** The last text sent to the terminal's own clipboard (OSC 52) is the one in the file. */
+  osc52(file, want) {
+    const sent = [...readFileSync(file, "utf8").matchAll(/\x1b\]52;c;([A-Za-z0-9+/=]*)(?:\x07|\x1b\\)/g)].at(-1)?.[1]
+    need(sent !== undefined, "no OSC 52 sequence")
+    need(Buffer.from(sent ?? "", "base64").equals(readFileSync(want)), "another text")
+  },
+  /** A copy of the whole page: a line for every row on the screen, with its text. Code is copied without its indent. */
+  whole(file, copy) {
+    const all = body(file, "owner: sam"), got = readFileSync(copy, "utf8").split("\n")
+    while (!all.at(-1)) all.pop()
+    need(got.length === all.length, `${got.length} lines copied, ${all.length} on the page`)
+    all.forEach((l, i) => need(l.trim() === got[i]?.trim(), `line ${i + 1}: "${got[i]}" for "${l}"`))
+  },
+}
+/** The rows of the screen with cells in reverse video: 7 in their style, where it isn't a part of a colour. */
+function reversed(file) {
+  return replay(file).flatMap((row, y) => {
+    const on = row.map((c) => /(^|;)7(;|$)/.test(c.s.replace(/[34]8;(?:2;\d+;\d+;\d+|5;\d+)/g, ""))), x = on.indexOf(true)
+    return x < 0 ? [] : [{ x: x + 1, y: y + 1, text: row.filter((_, i) => on[i]).map((c) => c.c).join("") }]
+  })
 }
 checks[check](...args)
 if (bad.length) console.log(bad.slice(0, 12).join("; "))
@@ -342,6 +378,49 @@ has files-open-code rex.log "open|$OUT/my docs/sample.ts|"
 # The web pane helper (macOS, built by hand with webpane/build.sh): where it puts a page, for fixed windows and layouts.
 if [ -x webpane/build/rexdeck-webpane ]; then webpane/build/rexdeck-webpane --selftest > "$OUT/webpane.txt" 2>&1; is webpane-geometry $? "$(grep -v '^ok' "$OUT/webpane.txt")"
 else echo "skip  webpane-geometry (webpane/build.sh hasn't been run)"; fi
+# Selecting with the mouse. The clipboard above starts at clip.1 again for each run here. Where a text is on the screen comes
+# from a capture taken before: the same page at the same size. A press, a drag and a release are one step.
+if node test/selection.ts >/dev/null 2>&1; then echo "ok    selection"; else echo "FAIL  selection (node test/selection.ts says why)"; fail=1; fi
+at() { node "$OUT/page.mjs" at "$@"; } # capture, text, "end" for its last cell
+drag() { printf '\\033[<0;%sM\\033[<32;%sM\\033[<32;%sM\\033[<0;%sm' "$1" "$2" "$3" "$3"; } # from, over, to: a printf format
+click() { printf '\\033[<0;%sM\\033[<0;%sm' "$1" "$1"; }
+C0="$OUT/brief120.0.all"; first=$(at "$C0" "Search index rebuild │"); rm -f "$OUT"/clip.*
+word=$(at "$C0" "overnight")
+page select120 120 110 "$B" "$(drag "$first" "$(at "$C0" "Crawler limits  ")" "$(at "$C0" "read the two open questions" end)")" "$(click "$first")" n '' "$(click "$word")$(click "$word")" "$(click "$word")$(click "$word")$(click "$word")"
+node "$OUT/page.mjs" rows "$C0" "Search index rebuild │" 3 > "$OUT/rows.want"; printf '%s' "$(cat "$OUT/rows.want")" > "$OUT/rows.want"
+same files-drag-copies "$OUT/clip.1" "$OUT/rows.want"
+[ "$(wc -l < "$OUT/rows.want" | tr -d ' ')" = 2 ] && ! grep -q '^ ' "$OUT/clip.1"; is files-drag-no-margin $? "$(cat "$OUT/clip.1")"
+onscreen "$OUT/select120.1.all" "copied 3 lines"; is files-drag-says $?
+onscreen "$OUT/select120.1.all" "a whole page · c copy the file" && onscreen "$OUT/select120.1.all" "esc deselects"; is files-drag-hint $?
+[ "$(node "$OUT/page.mjs" reversed "$OUT/select120.1.all" | wc -l | tr -d ' ')" = 3 ]; is files-drag-drawn $? "$(node "$OUT/page.mjs" reversed "$OUT/select120.1.all")"
+[ -z "$(node "$OUT/page.mjs" reversed "$OUT/select120.2.all")" ]; is files-click-clears $?
+# tui's drags need 1003; 1000, which it doesn't send with it, has to come first: the last one a terminal gets counts.
+modes=$(grep -aoE '\[\?100[03]h' "$OUT/select120.0.raw" | tr -d '\n'); [ "$modes" = "[?1000h[?1003h" ]; is files-mouse-drags $? "$modes"
+# n on a page that fits: the footer says where it is, and the heading's row is in the accent colour for two seconds.
+onscreen "$OUT/select120.3.all" "heading 1 of 5: Morning brief for the search team"; is files-heading-says $?
+grep -aq '48;2;124;196;255' "$OUT/select120.3.raw"; is files-heading-lit $?
+node "$OUT/page.mjs" styles "$OUT/select120.4.all" "Morning brief for" 2>&1 | grep -q 'Morning brief for": .*38;2;124;196;255'; is files-heading-lit-ends $?
+printf overnight | cmp -s - "$OUT/clip.2"; is files-double-click $? "$(cat "$OUT/clip.2")"
+grep '^The index was' "$B" | tr -d '*`\n' | cmp -s - "$OUT/clip.4"; is files-triple-click $? "$(cat "$OUT/clip.4")"
+# A line of code that takes several rows at 54 columns: the clipboard gets it as it is in the file, the terminal's too.
+C0="$OUT/brief54.0.all"; rm -f "$OUT"/clip.*
+page select54 54 130 "$B" "$(drag "$(at "$C0" "rsync --archive")" "$(at "$C0" "↪ ")" "$(at "$C0" "live/" end)")"
+grep '^rsync' "$B" | tr -d '\n' > "$OUT/line.want"
+same files-drag-wrapped-code "$OUT/clip.1" "$OUT/line.want"
+[ "$(node "$OUT/page.mjs" rows "$C0" "rsync --archive" 9 | grep -c '↪')" -ge 2 ] && ! grep -q '↪' "$OUT/clip.1"; is files-drag-no-wrap-mark $?
+has files-drag-osc52 select54.1.raw "$(printf '\033]52;')"
+looks files-drag-osc52-text osc52 "$OUT/select54.1.raw" "$OUT/line.want"
+# a, on a screen wide enough that no line is cut: as many lines as the page has rows, and what is on them.
+rm -f "$OUT"/clip.*
+page select300 300 110 "$B" a '\033' c
+looks files-select-all whole "$OUT/select300.0.all" "$OUT/clip.1"
+onscreen "$OUT/select300.1.all" "copied $(($(wc -l < "$OUT/clip.1") + 1)) lines"; is files-select-all-says $?
+[ -n "$(node "$OUT/page.mjs" reversed "$OUT/select300.1.all")" ] && [ -z "$(node "$OUT/page.mjs" reversed "$OUT/select300.2.all")" ]; is files-esc-clears $?
+same files-copy-source "$OUT/clip.2" "$B"; looks files-copy-osc52 osc52 "$OUT/select300.3.raw" "$B"
+# On a screen the page doesn't fit on: the wheel moves the selection with its text; a drag held under the page scrolls it.
+page select30 120 30 "$B" "$(drag "$(at "$OUT/brief120.0.all" "What needs you")" "$(at "$OUT/brief120.0.all" "Pricing page")" "$(at "$OUT/brief120.0.all" "Crawler limits: the")")" "\033[<65;$(at "$OUT/brief120.0.all" "What needs you")M" "\033[<0;$(at "$OUT/brief120.0.all" "Pricing page")M\033[<32;60;30M" "\033[<0;60;30m"
+looks files-wheel-keeps-selection scrolled "$OUT/select30.1.all" "$OUT/select30.2.all" 3
+! onscreen "$OUT/select30.2.all" "/srv/projects/search-index/scripts" && onscreen "$OUT/select30.3.all" "Auto-flushed by"; is files-drag-scrolls $?
 if command -v rex >/dev/null 2>&1; then view agents "agents" agents; else echo "skip  agents (rex not installed)"; fi
 sh examples/demo.sh --stop >/dev/null
 rm -rf "$OUT"
