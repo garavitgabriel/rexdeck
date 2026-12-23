@@ -6,7 +6,7 @@ sh examples/demo.sh >/dev/null || { echo "FAIL demo.sh"; exit 1; }
 D="$PWD/examples/demo"; OUT="$(mktemp -d)"; fail=0
 view() { # name, text that must appear, args…
   name=$1 want=$2; shift 2
-  HOME="$D/home" REXDECK_CONFIG="$D/config.json" script -q "$OUT/$name.raw" sh -c "stty cols 160 rows 45; exec node src/cli.ts $* --smoke-$$" </dev/null >/dev/null 2>&1 &
+  HOME="$D/home" REXDECK_CONFIG="$D/config.json" script -q -t 0 "$OUT/$name.raw" sh -c "stty cols 160 rows 45; exec node src/cli.ts $* --smoke-$$" </dev/null >/dev/null 2>&1 &
   # Stop only this test's copies: they carry a --smoke-<this script's pid> marker. Never match views by name.
   pid=$!; sleep 6; pkill -f -- "--smoke-$$" 2>/dev/null; kill $pid 2>/dev/null; wait $pid 2>/dev/null
   if sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g' "$OUT/$name.raw" | tr -d '\r' | grep -q "$want"; then echo "ok    $name"; else echo "FAIL  $name (no \"$want\")"; fail=1; fi
@@ -32,7 +32,7 @@ node test/editor.ts || fail=1 # its text editor: a line of its own for each case
 # The files view on the fixtures: every "+text" must be on its screen and no "-text" may be. $during runs beside it.
 files() { # name, path, +text or -text…
   name=$1 path=$2; shift 2
-  HOME="$D/home" REXDECK_CONFIG="$D/config.json" script -q "$OUT/$name.raw" sh -c "stty cols 160 rows 45; ${during:-:} & exec node src/cli.ts files $path --smoke-$$" </dev/null >/dev/null 2>&1 &
+  HOME="$D/home" REXDECK_CONFIG="$D/config.json" script -q -t 0 "$OUT/$name.raw" sh -c "stty cols 160 rows 45; ${during:-:} & exec node src/cli.ts files $path --smoke-$$" </dev/null >/dev/null 2>&1 &
   pid=$!; sleep "${wait_s:-5}"; pkill -f -- "--smoke-$$" 2>/dev/null; kill $pid 2>/dev/null; wait $pid 2>/dev/null
   sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g' "$OUT/$name.raw" | tr -d '\r' > "$OUT/$name.txt"; bad=""
   for t in "$@"; do
