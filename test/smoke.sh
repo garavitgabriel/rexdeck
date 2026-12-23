@@ -339,6 +339,9 @@ has files-preview-html preview-own.html "$(sed -n 1p test/fixtures/html/report.h
 # Any other file opens as before: itself, and no server.
 steps keys-code-open "$OUT/my docs/sample.ts" o
 has files-open-code rex.log "open|$OUT/my docs/sample.ts|"
+# The web pane helper (macOS, built by hand with webpane/build.sh): where it puts a page, for fixed windows and layouts.
+if [ -x webpane/build/rexdeck-webpane ]; then webpane/build/rexdeck-webpane --selftest > "$OUT/webpane.txt" 2>&1; is webpane-geometry $? "$(grep -v '^ok' "$OUT/webpane.txt")"
+else echo "skip  webpane-geometry (webpane/build.sh hasn't been run)"; fi
 if command -v rex >/dev/null 2>&1; then view agents "agents" agents; else echo "skip  agents (rex not installed)"; fi
 sh examples/demo.sh --stop >/dev/null
 rm -rf "$OUT"
