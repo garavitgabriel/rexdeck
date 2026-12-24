@@ -1,6 +1,6 @@
 {
   "name": "rexdeck",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Terminal cockpits for Claude Code agents running in Rex: agent board, builder triage, context gauge, hub cockpit.",
   "type": "module",
   "bin": {
